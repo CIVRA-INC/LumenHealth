@@ -1,68 +1,133 @@
-# LumenHealth.
+# LumenHealth
 
-A multi-tenant electronic medical records (EMR) and hospital management platform, starting with the outpatient workflow:
+**An electronic medical records and hospital management platform for modern healthcare facilities.**
 
-**patient registration → appointment or walk-in → queue → consultation → clinical documentation → diagnosis → prescription → discharge**
+[Visit Website](<https://thelumenhealth.vercel.app>)
 
-- **Multi-tenant by design.** Organisations and branches are isolated in the API _and_ in the database (row-level security).
-- **Careful clinical workflow.** Signed documentation is locked at the database; corrections are addenda; consequential actions need explicit confirmation.
-- **Auditable.** Every sensitive read and every change is recorded in an append-only audit trail.
-- **Cloud-first, offline-ready.** Globally unique ids and sync metadata from day one; a facility-local mode is a planned milestone.
+---
 
-Current status, verified commands and next steps live in [`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md). Product milestones are in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+## About
 
-## Quick start
+LumenHealth brings essential hospital workflows into one platform, helping healthcare teams manage patient information and coordinate care across a facility.
 
-Requirements: Node 22.12+ (24 recommended, see `.nvmrc`), pnpm 11, Docker.
+## Features
+
+- Patient registration and patient records
+- Appointment scheduling, walk-ins, and queue management
+- Outpatient encounters and clinical documentation
+- Diagnoses, prescriptions, and discharge workflows
+- Organisation and branch-aware access controls
+- Role-based permissions and audit trails
+
+## Technology Stack
+
+- **Frontend:** React + Vite
+- **Backend:** NestJS
+- **Database:** PostgreSQL
+- **ORM:** Prisma
+- **Language:** TypeScript
+- **Package Manager:** pnpm Workspaces
+
+## Getting Started
+
+### Prerequisites
+
+Ensure you have the following installed:
+
+- [Node.js](<https://nodejs.org/>) (use the version specified by the repository).
+- [pnpm](<https://pnpm.io/>) (use the version specified by the repository).
+- [Git](<https://git-scm.com/>).
+- [Docker](<https://www.docker.com/>) and Docker Compose (if required by the local development environment).
+
+### Installation
+
+**1\. Clone the repository**
+
+bash
 
 ```bash
-pnpm bootstrap   # .env, dependencies, PostgreSQL in Docker, migrations, synthetic demo data
-pnpm dev         # contracts watcher + API (:4000) + web (:5173)
+git clone <repository-url>
+cd LumenHealth
 ```
 
-Open <http://localhost:5173> and sign in with a demo account (password `LumenDemo!2026`, development only):
+**2\. Enable Corepack**
 
-| Account                    | Role                                       |
-| -------------------------- | ------------------------------------------ |
-| `frontdesk@lumen.test`     | Front desk: register, book, check in       |
-| `nurse.adeyemi@lumen.test` | Nurse: queue, vitals                       |
-| `dr.okafor@lumen.test`     | Clinician (also a member of another org)   |
-| `dr.bello@lumen.test`      | Clinician (has a consultation in progress) |
-| `admin@lumen.test`         | Administrator: staff, audit log            |
-| `admin@harbour.test`       | Administrator of a second organisation     |
-| `frontdesk@harbour.test`   | Front desk of the second organisation      |
+bash
 
-All demo data is synthetic. API documentation: <http://localhost:4000/api/docs>.
-
-## Repository layout
-
-```
-apps/api            NestJS modular monolith (REST /api/v1, Prisma, PostgreSQL)
-apps/web            React + Vite workspace application
-packages/contracts  Shared zod schemas, permissions, state machines (the API contract)
-packages/ui         Design system: tokens and accessible components
-packages/config     Shared TypeScript and ESLint configuration
-infrastructure      Docker assets (PostgreSQL roles and databases)
-docs                Architecture, decisions, development guides, project state
+```bash
+corepack enable
 ```
 
-## Everyday commands
+**3\. Install dependencies**
 
-| Command                                   | What it does                                             |
-| ----------------------------------------- | -------------------------------------------------------- |
-| `pnpm dev`                                | Run everything with hot reload                           |
-| `pnpm check`                              | Format check, lint, types, tests, build (what CI runs)   |
-| `pnpm test`                               | Unit and integration tests (needs `pnpm db:up`)          |
-| `pnpm test:e2e`                           | Playwright journeys against a disposable database        |
-| `pnpm db:up` / `pnpm db:down`             | Start / stop local PostgreSQL                            |
-| `pnpm db:migrate` / `pnpm db:seed`        | Apply migrations / load demo data                        |
-| `pnpm db:reset`                           | Drop and rebuild the dev database (guarded; `--dry-run`) |
-| `pnpm shots`                              | Screenshots from a clean, isolated review database       |
-| `pnpm --filter @lumen/api openapi:export` | Regenerate `docs/api/openapi.json`                       |
+bash
 
-More in [`docs/development/`](docs/development/setup.md).
+```bash
+pnpm install
+```
 
-## Safety notes
+**4\. Bootstrap the development environment**
 
-- Everything here is for development and evaluation. **No real patient data** belongs in a development database, and no compliance or certification is claimed (see [privacy and compliance](docs/architecture/privacy-and-compliance.md)).
-- Payments are **not implemented yet**; the provider boundary is designed in [`docs/architecture/payments.md`](docs/architecture/payments.md). Stellar support is not live.
+bash
+
+```bash
+pnpm bootstrap
+```
+
+**5\. Start the development applications**
+
+bash
+
+```bash
+pnpm dev
+```
+
+### Environment Configuration
+
+Copy the repository's example environment file(s) and configure the required database and application settings.
+
+Refer to the development setup documentation for the exact environment variables and local services required.
+
+> **Important:** Never commit `.env` files, credentials, API keys, or other sensitive information to the repository.
+
+## Available Commands
+
+| Command | Description |
+| --- | --- |
+| `pnpm bootstrap` | Prepare the local development environment. |
+| `pnpm dev` | Start the development applications. |
+| `pnpm check` | Run the project's quality checks. |
+| `pnpm test:e2e` | Run browser end-to-end tests. |
+
+For the complete and up-to-date list of commands, check the root and application-level `package.json` files.
+
+## Documentation
+
+For additional information about the project, architecture, and development workflow, refer to:
+
+- `docs/development/setup.md` – Development environment setup.
+- `docs/` – Project documentation, architecture details, and additional development guidance.
+
+## Contributing
+
+Contributions are welcome\! To contribute to LumenHealth:
+
+1. Review the project documentation and existing coding conventions.
+2. Create a new branch for your changes.
+3. Keep changes focused and include tests where appropriate.
+4. Run the relevant linting, type-checking, testing, and build commands.
+5. Update the documentation whenever behaviour or setup instructions change.
+
+Please open an issue to discuss significant changes before investing substantial effort.
+
+## Security
+
+Do not report security vulnerabilities through public issues.
+
+Instead, contact the project maintainers privately with a description of the vulnerability and steps to reproduce it.
+
+## License
+
+See the repository's `LICENSE` file for the applicable license.
+
+If no `LICENSE` file is present, all rights remain with the copyright holder, and reuse is not automatically permitted. :::
