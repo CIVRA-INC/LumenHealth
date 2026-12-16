@@ -2,7 +2,7 @@ import express, { type Express, type Request, type Response, type NextFunction }
 import { serverConfig } from "@lumen/config";
 import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
 import type { SignedPayload } from "./signing.js";
-import { verifyExportBundle } from "./verify-export.js";
+import { verifyExportBundle, type GetOnChainMerkleRoot } from "./verify-export.js";
 import type { UnanchoredEntry } from "./anchoring.js";
 
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
@@ -69,6 +69,8 @@ export function createInternalApp(
   getAnchoringHealth?: GetAnchoringHealth,
   /** Server-controlled, not client-supplied — a caller-provided registry could just claim any key is authorized. */
   signingKeyRegistry?: SigningKeyRecord[],
+  /** Sender check for export verification: a source-aware lookup plus the allowed accounts. */
+  anchorSource?: { lookup: GetOnChainMerkleRoot; accounts: readonly string[] },
 ): Express {
   const app = express();
   app.use(express.json());
@@ -150,7 +152,12 @@ export function createInternalApp(
     }
 
     try {
-      const report = await verifyExportBundle(bundle, getMerkleRootForTx, signingKeyRegistry);
+      const report = await verifyExportBundle(
+        bundle,
+        anchorSource?.lookup ?? getMerkleRootForTx,
+        signingKeyRegistry,
+        anchorSource?.accounts,
+      );
       res.json(report);
     } catch (error) {
       res.status(502).json({
