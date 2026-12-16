@@ -1,31 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { serverConfig } from "@lumen/config";
 import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
 import type { SignedPayload } from "./signing.js";
-import { verifyExportBundle } from "./verify-export.js";
-import { logger } from "./logger.js";
+import { verifyExportBundle, type GetOnChainMerkleRoot } from "./verify-export.js";
 import type { UnanchoredEntry } from "./anchoring.js";
 
+export const MAX_SIGN_PAYLOAD_BYTES = 64 * 1024;
+
+export type SignAuditLog = (record: Record<string, unknown>) => void;
+export type GetAccountStatus = () => Promise<{ ok: boolean; mismatches: string[] }>;
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
 export type SignPayload = (payload: string) => SignedPayload;
 export type AnchorImmediate = (entries: UnanchoredEntry[]) => Promise<BatchAnchorResult>;
 export type GetAnchoringHealth = () => Promise<AnchoringHealthReport>;
-
-function isPlausibleUnanchoredEntries(value: unknown): value is UnanchoredEntry[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (e) =>
-        e &&
-        typeof e === "object" &&
-        typeof (e as Partial<UnanchoredEntry>).auditId === "string" &&
-        typeof (e as Partial<UnanchoredEntry>).sha256Hash === "string" &&
-        typeof (e as Partial<UnanchoredEntry>).createdAt === "string",
-    )
-  );
-}
 
 /**
  * Minimal shape check for an uploaded export bundle — enough to reject
@@ -49,7 +37,7 @@ function isPlausibleExportBundle(value: unknown): value is AuditExportBundle {
 
 function requireInternalServiceToken(req: Request, res: Response, next: NextFunction): void {
   const token = req.header("x-internal-service-token");
-  if (!token || token !== serverConfig.internalServiceToken) {
+  if (!tokensMatch(token, serverConfig.internalServiceToken)) {
     res.status(401).json({ error: "UNAUTHORIZED", message: "invalid or missing internal service token" });
     return;
   }
@@ -71,36 +59,12 @@ export function createInternalApp(
   getAnchoringHealth?: GetAnchoringHealth,
   /** Server-controlled, not client-supplied — a caller-provided registry could just claim any key is authorized. */
   signingKeyRegistry?: SigningKeyRecord[],
-  /** Readiness check for `/readyz`. Omitted means always ready. */
-  isReady?: () => Promise<boolean>,
+  /** Sender check for export verification: a source-aware lookup plus the allowed accounts. */
+  anchorSource?: { lookup: GetOnChainMerkleRoot; accounts: readonly string[] },
 ): Express {
   const app = express();
-  app.use((req, res, next) => {
-    const requestId = req.header("x-request-id")?.slice(0, 128) || randomUUID();
-    const startedAt = Date.now();
-    res.setHeader("x-request-id", requestId);
-    res.on("finish", () => {
-      logger.info("request", {
-        requestId,
-        method: req.method,
-        route: req.route?.path ?? "unmatched",
-        status: res.statusCode,
-        durationMs: Date.now() - startedAt,
-      });
-    });
-    next();
-  });
-
-  // Probes come before auth and body parsing and return no detail.
-  app.get("/livez", (_req, res) => {
-    res.json({ status: "ok" });
-  });
-  app.get("/readyz", async (_req, res) => {
-    const ready = isReady ? await isReady().catch(() => false) : true;
-    res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "not_ready" });
-  });
-
-  app.use(express.json());
+  // Above the sign limit so an oversized payload gets the 413 from the route.
+  app.use(express.json({ limit: "1mb" }));
   app.use(requireInternalServiceToken);
 
   app.post("/internal/anchor-immediate", async (req: Request, res: Response) => {
@@ -113,18 +77,28 @@ export function createInternalApp(
     }
 
     const { entries } = req.body as { entries?: unknown };
-    if (!isPlausibleUnanchoredEntries(entries)) {
+    if (!Array.isArray(entries) || entries.length === 0) {
       res.status(400).json({
         error: "INVALID_BODY",
         message: "entries must be a non-empty array of {auditId, sha256Hash, createdAt}",
       });
       return;
     }
+    const problem = findEntryProblem(entries);
+    if (problem) {
+      res.status(400).json({
+        error: "INVALID_BODY",
+        message: `entries[${problem.index}].${problem.field} is invalid`,
+        ...problem,
+      });
+      return;
+    }
 
     try {
-      const result = await anchorImmediate(entries);
+      const result = await anchorImmediate(entries as UnanchoredEntry[]);
       res.json(result);
     } catch (error) {
+      logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(502).json({
         error: "HORIZON_ERROR",
         message: error instanceof Error ? error.message : "failed to anchor entries immediately",
@@ -132,7 +106,7 @@ export function createInternalApp(
     }
   });
 
-  app.get("/internal/anchoring/health", async (_req: Request, res: Response) => {
+  app.get("/internal/anchoring/health", async (req: Request, res: Response) => {
     if (!getAnchoringHealth) {
       res.status(501).json({
         error: "NOT_CONFIGURED",
@@ -143,8 +117,9 @@ export function createInternalApp(
 
     try {
       const health = await getAnchoringHealth();
-      res.json(health);
+      res.json(getAccountStatus ? { ...health, anchorAccount: await getAccountStatus() } : health);
     } catch (error) {
+      logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(502).json({
         error: "HEALTH_CHECK_FAILED",
         message: error instanceof Error ? error.message : "failed to compute anchoring health",
@@ -161,6 +136,7 @@ export function createInternalApp(
       }
       res.json({ merkleRoot });
     } catch (error) {
+      logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(502).json({
         error: "HORIZON_ERROR",
         message: error instanceof Error ? error.message : "failed to reach Horizon",
@@ -179,9 +155,15 @@ export function createInternalApp(
     }
 
     try {
-      const report = await verifyExportBundle(bundle, getMerkleRootForTx, signingKeyRegistry);
+      const report = await verifyExportBundle(
+        bundle,
+        anchorSource?.lookup ?? getMerkleRootForTx,
+        signingKeyRegistry,
+        anchorSource?.accounts,
+      );
       res.json(report);
     } catch (error) {
+      logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(502).json({
         error: "HORIZON_ERROR",
         message: error instanceof Error ? error.message : "failed to verify export against Stellar",
@@ -196,10 +178,24 @@ export function createInternalApp(
       return;
     }
 
+    const byteLength = Buffer.byteLength(payload, "utf8");
+    if (byteLength > MAX_SIGN_PAYLOAD_BYTES) {
+      res.status(413).json({ error: "PAYLOAD_TOO_LARGE", message: "payload is too large to sign" });
+      return;
+    }
+
+    // Enough to identify what was signed without logging the payload itself.
+    const record = {
+      time: new Date().toISOString(),
+      payloadSha256Prefix: createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 12),
+      byteLength,
+    };
     try {
       const signed = signPayload(payload);
+      signAuditLog({ ...record, publicKey: signed.publicKey, outcome: "signed" });
       res.json(signed);
     } catch (error) {
+      logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(500).json({
         error: "SIGNING_ERROR",
         message: error instanceof Error ? error.message : "failed to sign payload",

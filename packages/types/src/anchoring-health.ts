@@ -17,5 +17,7 @@ export type AnchoringHealthReport = {
   oldestUnanchoredAgeMs: number | null;
   /** Anchor results that succeeded on-chain but are still waiting to be persisted back to apps/api. */
   pendingPersistCount: number;
+  /** On-chain anchors with no matching write-back on record. */
+  orphanedAnchors?: { txHash: string; merkleRoot: string; createdAt: string }[];
   checkedAt: string;
 };

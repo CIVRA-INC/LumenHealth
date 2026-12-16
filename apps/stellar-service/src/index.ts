@@ -2,6 +2,7 @@ import { loadNetworkConfig, loadAnchorMultisigSetup } from "./config.js";
 import { StellarClient } from "./client.js";
 import { logger } from "./logger.js";
 import { AnchoringService } from "./anchoring.js";
+import { FileOutbox } from "./outbox.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 
 export {
@@ -69,6 +70,7 @@ async function runAnchorBatch() {
     requiredWeight,
     fetchUnanchoredEntries,
     persistAnchorResult,
+    { outbox: new FileOutbox(process.env.STELLAR_OUTBOX_PATH?.trim() || ".stellar-outbox.json") },
   );
 
   const result = await service.runBatch();
