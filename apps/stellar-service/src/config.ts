@@ -64,7 +64,14 @@ export function loadAnchorCosignerKeypairs(): Keypair[] {
  */
 export function loadAnchorRequiredWeight(cosignerCount: number): number {
   const raw = process.env.STELLAR_ANCHOR_REQUIRED_WEIGHT?.trim();
-  return raw ? Number(raw) : cosignerCount;
+  if (!raw) return cosignerCount;
+  const weight = Number(raw);
+  if (!Number.isInteger(weight) || weight < 1 || weight > cosignerCount) {
+    throw new Error(
+      `[stellar-service] STELLAR_ANCHOR_REQUIRED_WEIGHT must be a whole number from 1 to ${cosignerCount}, got "${raw}"`,
+    );
+  }
+  return weight;
 }
 
 /**
