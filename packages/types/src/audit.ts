@@ -119,10 +119,11 @@ export type BatchAnchorResult = {
  * - `tampered`: either the stored content no longer hashes to `sha256Hash`,
  *   or the proof doesn't recompute to the on-chain root — something was
  *   altered after the entry was written or anchored.
+ * - `unverifiable`: the on-chain lookup failed, so nothing is known either way.
  * - `unanchored`: the entry hasn't been included in a batch anchor yet, so
  *   there's nothing on-chain to check it against.
  */
-export type AuditVerifyStatus = "verified" | "tampered" | "unanchored";
+export type AuditVerifyStatus = "verified" | "tampered" | "unanchored" | "unverifiable";
 
 export type AuditVerifyResponse = {
   auditId: string;
@@ -205,6 +206,10 @@ export type AuditExportVerifyReport = {
   verifiedCount: number;
   unanchoredCount: number;
   tamperedCount: number;
+  /** Entries whose on-chain lookup failed. Any of these makes `ok` false. */
+  unverifiableCount: number;
+  /** False when no authorized anchor account was configured, so the sender was not checked. */
+  anchorSourceChecked: boolean;
   /**
    * Whether `signingPublicKey` was an authorized export-signing key at the
    * time the manifest was generated, per a `SigningKeyRecord[]` registry —

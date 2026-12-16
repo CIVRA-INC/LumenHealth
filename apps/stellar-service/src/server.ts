@@ -87,6 +87,10 @@ const app = createInternalApp(
   (entries) => anchoringService.anchorImmediate(entries),
   () => scheduler.getHealth(),
   signingKeyRegistry,
+  {
+    lookup: (txHash) => client.getAnchor(txHash, MERKLE_ROOT_DATA_NAME),
+    accounts: [anchorAccountPublicKey],
+  },
 );
 
 app.listen(serverConfig.stellarServicePort, () => {

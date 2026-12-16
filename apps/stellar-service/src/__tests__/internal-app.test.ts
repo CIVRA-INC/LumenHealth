@@ -229,9 +229,7 @@ describe("POST /internal/verify-export", () => {
     expect(getMerkleRootForTx).toHaveBeenCalledWith("tx-batch-1");
   });
 
-  it("reports a per-entry chain-lookup failure as 'tampered' rather than failing the whole request", async () => {
-    // verifyExportBundle treats a chain-lookup error the same as "no matching
-    // root" for that entry — the overall HTTP call still succeeds with a report.
+  it("reports a chain-lookup failure as 'unverifiable', not 'tampered'", async () => {
     const { bundle } = makeGenuineBundle();
     const app = createInternalApp(async () => {
       throw new Error("horizon down");
@@ -244,7 +242,7 @@ describe("POST /internal/verify-export", () => {
     });
 
     expect(status).toBe(200);
-    expect(body).toMatchObject({ ok: false, tamperedCount: 1 });
+    expect(body).toMatchObject({ ok: false, tamperedCount: 0, unverifiableCount: 1 });
   });
 
   it("threads the server-configured signing key registry through to the report", async () => {

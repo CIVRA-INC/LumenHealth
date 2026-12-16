@@ -1,5 +1,6 @@
 import { Horizon } from "@stellar/stellar-sdk";
 import type { StellarNetworkConfig } from "./config.js";
+import { lookupAnchor, type OnChainAnchor } from "./anchor-lookup.js";
 
 /**
  * Thin, typed wrapper around `Horizon.Server`. Keeps the raw SDK client out
@@ -46,6 +47,11 @@ export class StellarClient {
     }
 
     return null;
+  }
+
+  /** Like `getManageDataValue`, but also reports which account wrote the value. */
+  async getAnchor(txHash: string, dataName: string): Promise<OnChainAnchor | null> {
+    return lookupAnchor(this.server, txHash, dataName);
   }
 
   /** Escape hatch for calls not yet wrapped by this client. */

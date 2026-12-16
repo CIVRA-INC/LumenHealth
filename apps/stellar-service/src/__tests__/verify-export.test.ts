@@ -378,3 +378,14 @@ describe("verifyExportBundle — per-clinic hash chain (#1326) and completeness 
     expect(a1?.reason).toMatch(/no prevHash/i);
   });
 });
+
+describe("anchor sender check", () => {
+  it("rejects a genuine-looking root written by another account", async () => {
+    const { bundle, tree } = buildGenuineBundle();
+    const lookup = async () => ({ value: tree.root, sourceAccount: "GATTACKER" });
+    const report = await verifyExportBundle(bundle, lookup, undefined, ["GANCHOR"]);
+    const genuine = report.results.find((r) => r.auditId === "a-genuine");
+    expect(genuine).toMatchObject({ status: "tampered" });
+    expect(genuine?.reason).toMatch(/authorized anchor account/);
+  });
+});
