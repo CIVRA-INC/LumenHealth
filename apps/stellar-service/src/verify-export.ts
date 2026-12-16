@@ -224,8 +224,8 @@ export async function verifyExportBundle(
 
   // Gap/completeness reporting (#1327): auditors can see the exact sequenced
   // range covered and whether anything inside it is missing.
-  const firstSequence = sequenced.length ? sequenced[0].sequence : undefined;
-  const lastSequence = sequenced.length ? sequenced[sequenced.length - 1].sequence : undefined;
+  const firstSequence = sequenced[0]?.sequence;
+  const lastSequence = sequenced.at(-1)?.sequence;
 
   return {
     clinicId: bundle.manifest.clinicId,

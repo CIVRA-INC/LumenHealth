@@ -47,7 +47,7 @@ function isPlausibleExportBundle(value: unknown): value is AuditExportBundle {
 
 function requireInternalServiceToken(req: Request, res: Response, next: NextFunction): void {
   const token = req.header("x-internal-service-token");
-  if (!token || token !== serverConfig.internalServiceToken) {
+  if (!tokensMatch(token, serverConfig.internalServiceToken)) {
     res.status(401).json({ error: "UNAUTHORIZED", message: "invalid or missing internal service token" });
     return;
   }

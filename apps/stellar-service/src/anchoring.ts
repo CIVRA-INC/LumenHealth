@@ -4,6 +4,7 @@ import type { AnchorMode, BatchAnchorResult } from "@lumen/types";
 import type { StellarClient } from "./client.js";
 import { buildMerkleTree, getMerkleProof } from "./merkle.js";
 import { withRetry, type RetryOptions } from "./retry.js";
+import { MemoryOutbox, type AnchorOutbox, type OutboxRecord } from "./outbox.js";
 import { collectSignatures, InsufficientSignaturesError, type Cosigner } from "./multisig.js";
 
 export type UnanchoredEntry = {
@@ -21,7 +22,13 @@ export type AnchoringServiceOptions = {
   submitRetry?: RetryOptions;
   /** Retry policy around persisting a completed anchor result back to apps/api. */
   persistRetry?: RetryOptions;
+  /** Durable record of in-flight anchors. Defaults to memory, which does not survive a restart. */
+  outbox?: AnchorOutbox;
 };
+
+/** A submission older than this that Horizon doesn't know about will never land (tx timeout is 30s). */
+const SUBMIT_GRACE_MS = 90_000;
+const MAX_COMPLETED = 1000;
 
 /** Stellar `manageData` entry names have a 64-byte limit; keep this stable. */
 export const MERKLE_ROOT_DATA_NAME = "audit_merkle_root";
@@ -29,14 +36,7 @@ export const MERKLE_ROOT_DATA_NAME = "audit_merkle_root";
 export class AnchoringService {
   private readonly submitRetry: RetryOptions;
   private readonly persistRetry: RetryOptions;
-  /**
-   * Anchor results that succeeded on-chain but whose persist-back call to
-   * apps/api kept failing even after retries. Kept in memory rather than
-   * dropped — the Stellar transaction already happened, so losing this
-   * would mean the next batch re-anchors the same entries under a second
-   * transaction instead of just retrying the write-back.
-   */
-  private pendingPersists: BatchAnchorResult[] = [];
+  private readonly outbox: AnchorOutbox;
 
   constructor(
     private readonly client: StellarClient,
@@ -57,6 +57,7 @@ export class AnchoringService {
       ...options.submitRetry,
     };
     this.persistRetry = options.persistRetry ?? {};
+    this.outbox = options.outbox ?? new MemoryOutbox();
   }
 
   /**
@@ -87,7 +88,13 @@ export class AnchoringService {
 
   /** Anchored batches still waiting to be persisted back to apps/api. */
   get pendingPersistCount(): number {
-    return this.pendingPersists.length;
+    return this.outbox.load().records.length;
+  }
+
+  /** Transaction hashes this service knows about, written back or still pending. */
+  knownTxHashes(): Set<string> {
+    const data = this.outbox.load();
+    return new Set([...data.completed, ...data.records.map((r) => r.result.stellarTxHash)]);
   }
 
   /**
@@ -108,7 +115,11 @@ export class AnchoringService {
   private async runBatchLocked(): Promise<BatchAnchorResult | null> {
     await this.flushPendingPersistsLocked();
 
-    const unanchored = await this.fetchUnanchoredEntries();
+    // Entries already covered by a pending record must not be anchored again.
+    const inFlight = new Set(
+      this.outbox.load().records.flatMap((r) => r.result.entries.map((e) => e.auditId)),
+    );
+    const unanchored = (await this.fetchUnanchoredEntries()).filter((e) => !inFlight.has(e.auditId));
     if (unanchored.length === 0) {
       return null;
     }
@@ -139,59 +150,101 @@ export class AnchoringService {
    */
   private async anchorEntries(entries: UnanchoredEntry[], mode: AnchorMode): Promise<BatchAnchorResult> {
     const tree = buildMerkleTree(entries.map((entry) => entry.sha256Hash));
-    const response = await withRetry(() => this.submitMerkleRoot(tree.root), this.submitRetry);
-    const anchoredAt = new Date().toISOString();
-
-    const result: BatchAnchorResult = {
+    const proofs = entries.map((entry, index) => ({
+      auditId: entry.auditId,
+      merkleProof: getMerkleProof(tree, index),
+    }));
+    const toResult = (stellarTxHash: string): BatchAnchorResult => ({
       merkleRoot: tree.root,
-      stellarTxHash: response.hash,
-      anchoredAt,
+      stellarTxHash,
+      anchoredAt: new Date().toISOString(),
       mode,
-      entries: entries.map((entry, index) => ({
-        auditId: entry.auditId,
-        merkleProof: getMerkleProof(tree, index),
-      })),
-    };
+      entries: proofs,
+    });
 
-    await this.persistWithFallback(result);
+    // Every signed attempt is recorded before it is sent, so a crash at any
+    // point leaves enough to find out whether it landed.
+    const attempted: string[] = [];
+    const response = await withRetry(
+      () =>
+        this.submitMerkleRoot(tree.root, (hash) => {
+          attempted.push(hash);
+          this.put({ state: "submitting", result: toResult(hash), recordedAt: new Date().toISOString() });
+        }),
+      this.submitRetry,
+    );
+
+    const result = toResult(response.hash);
+    this.remove(attempted);
+    this.put({ state: "anchored", result, recordedAt: result.anchoredAt });
+    await this.tryPersist(result);
     return result;
   }
 
   /**
-   * Retries persisting every currently-queued pending result. Results that
-   * still fail stay queued for the next call. Safe to call on its own (e.g.
-   * from a reconciliation pass) as well as automatically at the start of
-   * every `runBatch()` — queued the same way, so it never runs concurrently
-   * with an in-flight batch.
+   * Retries persisting every queued result, including ones left over from
+   * before a restart. Results that still fail stay queued. Queued like
+   * `runBatch`, so it never runs concurrently with an in-flight batch.
    */
   async flushPendingPersists(): Promise<void> {
     return this.serialize(() => this.flushPendingPersistsLocked());
   }
 
   private async flushPendingPersistsLocked(): Promise<void> {
-    if (this.pendingPersists.length === 0) return;
-
-    const stillPending: BatchAnchorResult[] = [];
-    for (const result of this.pendingPersists) {
-      try {
-        await withRetry(() => this.persistAnchorResult(result), this.persistRetry);
-      } catch {
-        stillPending.push(result);
+    for (const record of this.outbox.load().records) {
+      const { stellarTxHash } = record.result;
+      if (record.state === "submitting") {
+        const landed = await this.lookupTransaction(stellarTxHash);
+        if (landed === undefined) continue; // Horizon unreachable: decide later.
+        if (!landed) {
+          if (Date.now() - Date.parse(record.recordedAt) > SUBMIT_GRACE_MS) this.remove([stellarTxHash]);
+          continue;
+        }
+        this.put({ ...record, state: "anchored" });
       }
+      await this.tryPersist(record.result);
     }
-    this.pendingPersists = stillPending;
   }
 
-  private async persistWithFallback(result: BatchAnchorResult): Promise<void> {
+  /** `true`/`false` when Horizon answered, `undefined` when it could not be asked. */
+  private async lookupTransaction(hash: string): Promise<boolean | undefined> {
+    try {
+      await this.client.raw().transactions().transaction(hash).call();
+      return true;
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      return status === 404 ? false : undefined;
+    }
+  }
+
+  private async tryPersist(result: BatchAnchorResult): Promise<void> {
     try {
       await withRetry(() => this.persistAnchorResult(result), this.persistRetry);
-    } catch {
-      this.pendingPersists.push(result);
+    } catch (error) {
+      console.error(`[anchoring] write-back failed for tx ${result.stellarTxHash}, left in outbox:`, error);
+      return;
     }
+    const data = this.outbox.load();
+    this.outbox.save({
+      records: data.records.filter((r) => r.result.stellarTxHash !== result.stellarTxHash),
+      completed: [...data.completed, result.stellarTxHash].slice(-MAX_COMPLETED),
+    });
+  }
+
+  private put(record: OutboxRecord): void {
+    const data = this.outbox.load();
+    const others = data.records.filter((r) => r.result.stellarTxHash !== record.result.stellarTxHash);
+    this.outbox.save({ ...data, records: [...others, record] });
+  }
+
+  private remove(hashes: string[]): void {
+    const data = this.outbox.load();
+    this.outbox.save({ ...data, records: data.records.filter((r) => !hashes.includes(r.result.stellarTxHash)) });
   }
 
   private async submitMerkleRoot(
     merkleRoot: string,
+    onSigned: (txHash: string) => void,
   ): Promise<Horizon.HorizonApi.SubmitTransactionResponse> {
     const account = await this.client.loadAccount(this.anchorAccountPublicKey);
 
@@ -212,6 +265,7 @@ export class AnchoringService {
     // hand don't add up to the account's required signing weight.
     await collectSignatures(transaction, this.cosigners, this.requiredWeight);
 
+    onSigned(transaction.hash().toString("hex"));
     return this.client.raw().submitTransaction(transaction);
   }
 }
