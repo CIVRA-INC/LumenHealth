@@ -131,3 +131,7 @@ Instead, contact the project maintainers privately with a description of the vul
 See the repository's `LICENSE` file for the applicable license.
 
 If no `LICENSE` file is present, all rights remain with the copyright holder, and reuse is not automatically permitted. :::
+
+## Stellar anchoring service
+
+Audit anchoring and export signing: [apps/stellar-service](apps/stellar-service/README.md), [runbook](docs/stellar-service-runbook.md).

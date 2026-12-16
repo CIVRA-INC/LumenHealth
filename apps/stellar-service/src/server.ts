@@ -1,5 +1,6 @@
 import { serverConfig } from "@lumen/config";
 import {
+  assertRequiredEnv,
   loadNetworkConfig,
   loadAnchorMultisigSetup,
   loadExportSigningKeypair,
@@ -31,7 +32,7 @@ import { signPayload } from "./signing.js";
  * Running both in one process against one instance is what makes both of
  * those true.
  */
-assertServiceTokenConfigured(process.env.INTERNAL_SERVICE_TOKEN);
+assertRequiredEnv();
 const network = loadNetworkConfig();
 const client = new StellarClient(network);
 const { anchorAccountPublicKey, cosigners, requiredWeight } = loadAnchorMultisigSetup();
