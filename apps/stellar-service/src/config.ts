@@ -1,5 +1,5 @@
 import { Keypair, Networks } from "@stellar/stellar-sdk";
-import { serverConfig } from "@lumen/config";
+import { serverConfig, stellarServiceConfig } from "@lumen/config";
 import type { SigningKeyRecord } from "@lumen/types";
 import { localCosigner, type Cosigner } from "./multisig.js";
 
@@ -24,13 +24,7 @@ export function loadNetworkConfig(): StellarNetworkConfig {
  * submitted *from*, distinct from any individual cosigner's own account.
  */
 export function loadAnchorAccountPublicKey(): string {
-  const value = process.env.STELLAR_ANCHOR_ACCOUNT_PUBLIC_KEY?.trim();
-  if (!value) {
-    throw new Error(
-      "[stellar-service] Missing required environment variable: STELLAR_ANCHOR_ACCOUNT_PUBLIC_KEY",
-    );
-  }
-  return value;
+  return stellarServiceConfig.anchorAccountPublicKey;
 }
 
 /**
@@ -42,13 +36,7 @@ export function loadAnchorAccountPublicKey(): string {
  * cosigner key is available in-process.
  */
 export function loadAnchorCosignerKeypairs(): Keypair[] {
-  const raw = process.env.STELLAR_ANCHOR_COSIGNER_SECRETS?.trim();
-  if (!raw) {
-    throw new Error(
-      "[stellar-service] Missing required environment variable: STELLAR_ANCHOR_COSIGNER_SECRETS",
-    );
-  }
-  return raw
+  return stellarServiceConfig.anchorCosignerSecrets
     .split(",")
     .map((secret) => secret.trim())
     .filter((secret) => secret.length > 0)
@@ -63,7 +51,7 @@ export function loadAnchorCosignerKeypairs(): Keypair[] {
  * quorum shortcut.
  */
 export function loadAnchorRequiredWeight(cosignerCount: number): number {
-  const raw = process.env.STELLAR_ANCHOR_REQUIRED_WEIGHT?.trim();
+  const raw = stellarServiceConfig.anchorRequiredWeight;
   return raw ? Number(raw) : cosignerCount;
 }
 
@@ -75,13 +63,7 @@ export function loadAnchorRequiredWeight(cosignerCount: number): number {
  * export attestation.
  */
 export function loadExportSigningKeypair(): Keypair {
-  const secret = process.env.STELLAR_EXPORT_SIGNING_SECRET?.trim();
-  if (!secret) {
-    throw new Error(
-      "[stellar-service] Missing required environment variable: STELLAR_EXPORT_SIGNING_SECRET",
-    );
-  }
-  return Keypair.fromSecret(secret);
+  return Keypair.fromSecret(stellarServiceConfig.exportSigningSecret);
 }
 
 export type AnchorMultisigSetup = {
@@ -112,7 +94,7 @@ export function loadAnchorMultisigSetup(): AnchorMultisigSetup {
  * fallback stops being used.
  */
 export function loadSigningKeyRegistry(): SigningKeyRecord[] {
-  const raw = process.env.STELLAR_SIGNING_KEY_REGISTRY_JSON?.trim();
+  const raw = stellarServiceConfig.signingKeyRegistryJson;
   if (raw) {
     return JSON.parse(raw) as SigningKeyRecord[];
   }
@@ -125,4 +107,24 @@ export function loadSigningKeyRegistry(): SigningKeyRecord[] {
       validFrom: "1970-01-01T00:00:00.000Z",
     },
   ];
+}
+
+/**
+ * The export-signing key must never double as an anchor key. Checks the local
+ * cosigners and any registry record with the anchor role.
+ */
+export function assertKeySeparation(
+  exportPublicKey: string,
+  cosignerPublicKeys: string[],
+  registry: SigningKeyRecord[],
+): void {
+  const anchorKeys = [
+    ...cosignerPublicKeys,
+    ...registry.filter((record) => record.role === "anchor-cosigner").map((record) => record.publicKey),
+  ];
+  if (anchorKeys.includes(exportPublicKey)) {
+    throw new Error(
+      `[stellar-service] export signing key ${exportPublicKey} is also an anchor cosigner; use a separate key`,
+    );
+  }
 }

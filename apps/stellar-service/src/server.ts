@@ -4,6 +4,7 @@ import {
   loadAnchorMultisigSetup,
   loadExportSigningKeypair,
   loadSigningKeyRegistry,
+  assertKeySeparation,
 } from "./config.js";
 import { StellarClient } from "./client.js";
 import { AnchoringService, MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
@@ -34,6 +35,11 @@ const { anchorAccountPublicKey, cosigners, requiredWeight } = loadAnchorMultisig
 // Deliberately not an anchor cosigner key — see loadExportSigningKeypair.
 const exportSigningKeypair = loadExportSigningKeypair();
 const signingKeyRegistry = loadSigningKeyRegistry();
+assertKeySeparation(
+  exportSigningKeypair.publicKey(),
+  cosigners.map((cosigner) => cosigner.publicKey),
+  signingKeyRegistry,
+);
 
 const anchoringService = new AnchoringService(
   client,

@@ -44,13 +44,13 @@ async function runDiagnostics() {
 
   console.log("LumenHealth Stellar service starter");
   console.log(`Network: ${network.network}`);
-  console.log(`Passphrase: ${network.networkPassphrase}`);
 
   const healthy = await client.isHealthy();
   if (healthy) {
     console.log("Horizon diagnostics reachable");
   } else {
-    console.error("Unable to reach Horizon diagnostics");
+    console.error(`Unable to reach Horizon diagnostics: ${client.lastHealthError}`);
+    process.exitCode = 1;
   }
 }
 
