@@ -72,14 +72,10 @@ const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntrie
     console.error("[anchoring] batch attempt failed:", error);
   },
   onReconcileStale: ({ count, oldestAgeMs }) => {
-    console.warn(
-      `[anchoring] reconciliation: ${count} entries unanchored, oldest waiting ${Math.round(
-        oldestAgeMs / 1000,
-      )}s — forcing an extra batch attempt`,
-    );
+    logger.warn("anchoring reconciliation forcing an extra batch", { count, oldestAgeMs });
   },
   onConsecutiveFailures: (count) => {
-    console.error(`[anchoring][ALERT] ${count} consecutive batch failures — anchoring pipeline is degraded`);
+    logger.error("[ALERT] anchoring pipeline is degraded", { consecutiveFailures: count });
   },
 });
 
@@ -113,7 +109,7 @@ const app = createInternalApp(
 );
 
 app.listen(serverConfig.stellarServicePort, () => {
-  console.log(`stellar-service internal API listening on :${serverConfig.stellarServicePort}`);
+  logger.info("internal API listening", { port: serverConfig.stellarServicePort });
 });
 
 console.log(
@@ -126,7 +122,8 @@ setInterval(() => void scanForOrphans(), 60 * 60_000).unref();
 scheduler.start();
 
 function shutdown(signal: string): void {
-  console.log(`[stellar-service] received ${signal}, stopping scheduler`);
+  logger.info("stopping scheduler", { signal });
+  shuttingDown = true;
   scheduler.stop();
   process.exit(0);
 }

@@ -62,3 +62,9 @@ previous one is still running") assert this directly: two overlapping
 `runBatch()` calls never interleave their `submitTransaction` calls, and a
 second overlapping call re-fetches after the first has persisted, so it
 finds nothing left to re-anchor.
+
+## Probes
+
+`GET /livez` returns 200 while the process runs. `GET /readyz` returns 200 only
+when the scheduler is running and Horizon answered within the last 10 seconds,
+and 503 otherwise or during shutdown. Neither needs the service token.
