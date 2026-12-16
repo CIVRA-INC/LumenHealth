@@ -9,7 +9,11 @@
  * verifies the manifest's ed25519 signature against the stated signing key.
  *
  * Usage (from apps/stellar-service):
- *   npm run verify-export -- path/to/export.json [path/to/signing-key-registry.json]
+ *   npm run verify-export -- path/to/export.json [path/to/signing-key-registry.json] [--anchor-account G...]
+ *
+ * The sender of each anchor transaction is checked against --anchor-account
+ * and the registry's anchor-cosigner keys. With neither, it is not checked
+ * and the report says so (`anchorSourceChecked: false`).
  *
  * The optional second argument is a `SigningKeyRecord[]` JSON file (see
  * `docs/key-rotation.md`) — when given, the bundle's signing key is also
@@ -22,6 +26,8 @@
 import { readFileSync } from "node:fs";
 import { Horizon } from "@stellar/stellar-sdk";
 import {
+  anchoringImplausibility,
+  anchoringState,
   canonicalize,
   detectSequenceGaps,
   hashAuditEntry,
@@ -36,8 +42,10 @@ import {
 } from "@lumen/types";
 import { MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
 import { verifyPayloadSignature } from "./signing.js";
+import { lookupAnchor, type OnChainAnchor } from "./anchor-lookup.js";
 
-export type GetOnChainMerkleRoot = (txHash: string) => Promise<string | null>;
+/** A bare string means the lookup cannot say who sent the transaction. */
+export type GetOnChainMerkleRoot = (txHash: string) => Promise<OnChainAnchor | string | null>;
 
 /** @deprecated use `AuditExportVerifyEntryResult` from `@lumen/types` */
 export type ExportEntryResult = AuditExportVerifyEntryResult;
@@ -73,6 +81,8 @@ export async function verifyExportBundle(
   bundle: AuditExportBundle,
   getOnChainMerkleRoot: GetOnChainMerkleRoot,
   signingKeyRegistry?: SigningKeyRecord[],
+  /** Accounts allowed to send anchor transactions. Empty or omitted skips the sender check. */
+  anchorAccounts: readonly string[] = [],
 ): Promise<ExportVerificationReport> {
   const signatureValid = verifyPayloadSignature(
     bundle.signingPublicKey,
@@ -99,7 +109,7 @@ export async function verifyExportBundle(
   const bySequence = new Map(sequenced.map((e) => [e.sequence, e]));
   const sequenceGaps = detectSequenceGaps(sequenced.map((e) => e.sequence));
 
-  const rootCache = new Map<string, string | null>();
+  const rootCache = new Map<string, OnChainAnchor | string | null>();
   const results: ExportEntryResult[] = [];
 
   for (const entry of bundle.entries) {
@@ -150,28 +160,46 @@ export async function verifyExportBundle(
       }
     }
 
-    if (!entry.stellarTxHash || !entry.merkleRoot || !entry.merkleProof) {
-      results.push({ auditId: entry.auditId, action: entry.action, status: "unanchored" });
+    const report = (status: AuditExportVerifyEntryResult["status"], reason?: string) =>
+      results.push({ auditId: entry.auditId, action: entry.action, status, reason });
+
+    const state = anchoringState(entry);
+    if (state === "unanchored") {
+      report("unanchored");
+      continue;
+    }
+    if (state === "inconsistent" || !entry.stellarTxHash || !entry.merkleRoot || !entry.merkleProof) {
+      report("tampered", "inconsistent anchoring fields");
+      continue;
+    }
+    const implausible = anchoringImplausibility(entry, bundle.manifest.generatedAt);
+    if (implausible) {
+      report("tampered", implausible);
       continue;
     }
 
-    let chainRoot = rootCache.get(entry.stellarTxHash);
-    if (chainRoot === undefined) {
+    let found = rootCache.get(entry.stellarTxHash);
+    if (found === undefined) {
       try {
-        chainRoot = await getOnChainMerkleRoot(entry.stellarTxHash);
-      } catch {
-        chainRoot = null;
+        found = await getOnChainMerkleRoot(entry.stellarTxHash);
+      } catch (error) {
+        // Not cached: a later entry from the same transaction retries.
+        report("unverifiable", `on-chain lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
       }
-      rootCache.set(entry.stellarTxHash, chainRoot);
+      rootCache.set(entry.stellarTxHash, found);
     }
 
+    const chainRoot = typeof found === "string" ? found : (found?.value ?? null);
     if (chainRoot === null || chainRoot !== entry.merkleRoot) {
-      results.push({
-        auditId: entry.auditId,
-        action: entry.action,
-        status: "tampered",
-        reason: "on-chain root does not match the stored merkle root",
-      });
+      report("tampered", "on-chain root does not match the stored merkle root");
+      continue;
+    }
+    if (
+      anchorAccounts.length > 0 &&
+      (found === null || typeof found === "string" || !anchorAccounts.includes(found.sourceAccount))
+    ) {
+      report("tampered", "anchor transaction was not sent by an authorized anchor account");
       continue;
     }
 
@@ -192,10 +220,12 @@ export async function verifyExportBundle(
   const unanchoredCount = results.filter((r) => r.status === "unanchored").length;
   const tamperedCount = results.filter((r) => r.status === "tampered").length;
 
+  const unverifiableCount = results.filter((r) => r.status === "unverifiable").length;
+
   // Gap/completeness reporting (#1327): auditors can see the exact sequenced
   // range covered and whether anything inside it is missing.
-  const firstSequence = sequenced.length ? sequenced[0].sequence : undefined;
-  const lastSequence = sequenced.length ? sequenced[sequenced.length - 1].sequence : undefined;
+  const firstSequence = sequenced[0]?.sequence;
+  const lastSequence = sequenced.at(-1)?.sequence;
 
   return {
     clinicId: bundle.manifest.clinicId,
@@ -205,9 +235,11 @@ export async function verifyExportBundle(
     verifiedCount,
     unanchoredCount,
     tamperedCount,
+    unverifiableCount,
+    anchorSourceChecked: anchorAccounts.length > 0,
     signingKeyAuthorized,
     // signingKeyAuthorized !== false: passes when unchecked (undefined) or explicitly authorized (true).
-    ok: signatureValid && entriesDigestValid && tamperedCount === 0 && signingKeyAuthorized !== false,
+    ok: signatureValid && entriesDigestValid && tamperedCount === 0 && unverifiableCount === 0 && signingKeyAuthorized !== false,
     sequenceGaps,
     firstSequence,
     lastSequence,
@@ -216,31 +248,34 @@ export async function verifyExportBundle(
 }
 
 async function runCli() {
-  const filePath = process.argv[2];
+  const args = process.argv.slice(2);
+  const flag = args.indexOf("--anchor-account");
+  const anchorFlag = flag === -1 ? undefined : args.splice(flag, 2)[1];
+  const filePath = args[0];
   if (!filePath) {
-    console.error("Usage: verify-export <bundle.json> [signing-key-registry.json]");
+    console.error("Usage: verify-export <bundle.json> [signing-key-registry.json] [--anchor-account G...]");
     process.exitCode = 1;
     return;
   }
 
   const bundle = JSON.parse(readFileSync(filePath, "utf8")) as AuditExportBundle;
-  const registryPath = process.argv[3];
+  const registryPath = args[1];
   const signingKeyRegistry = registryPath
     ? (JSON.parse(readFileSync(registryPath, "utf8")) as SigningKeyRecord[])
     : undefined;
   const server = new Horizon.Server("https://horizon-testnet.stellar.org");
 
-  const getOnChainMerkleRoot: GetOnChainMerkleRoot = async (txHash) => {
-    const page = await server.operations().forTransaction(txHash).call();
-    for (const operation of page.records) {
-      if (operation.type === "manage_data" && operation.name === MERKLE_ROOT_DATA_NAME) {
-        return operation.value ? operation.value.toString("utf8") : null;
-      }
-    }
-    return null;
-  };
+  const getOnChainMerkleRoot: GetOnChainMerkleRoot = (txHash) =>
+    lookupAnchor(server, txHash, MERKLE_ROOT_DATA_NAME);
 
-  const report = await verifyExportBundle(bundle, getOnChainMerkleRoot, signingKeyRegistry);
+  const anchorAccounts = [
+    ...(anchorFlag ? [anchorFlag] : []),
+    ...(signingKeyRegistry ?? []).filter((r) => r.role === "anchor-cosigner").map((r) => r.publicKey),
+  ];
+  const report = await verifyExportBundle(bundle, getOnChainMerkleRoot, signingKeyRegistry, anchorAccounts);
+  if (!report.anchorSourceChecked) {
+    console.warn("WARNING: no anchor account given, so the sender of anchor transactions is NOT checked");
+  }
 
   console.log(`Clinic: ${report.clinicId}`);
   console.log(`Manifest signature: ${report.signatureValid ? "VALID" : "INVALID"}`);
@@ -251,14 +286,14 @@ async function runCli() {
   console.log("");
 
   for (const result of report.results) {
-    const label = result.status === "verified" ? "PASS" : result.status === "unanchored" ? "SKIP" : "FAIL";
+    const label = { verified: "PASS", unanchored: "SKIP", tampered: "FAIL", unverifiable: "????" }[result.status];
     const detail = result.reason ? ` — ${result.reason}` : "";
     console.log(`[${label}] ${result.auditId} (${result.action}): ${result.status}${detail}`);
   }
 
   console.log("");
   console.log(
-    `${report.verifiedCount} verified, ${report.unanchoredCount} unanchored, ${report.tamperedCount} tampered, ${report.results.length} total`,
+    `${report.verifiedCount} verified, ${report.unanchoredCount} unanchored, ${report.tamperedCount} tampered, ${report.unverifiableCount} unverifiable, ${report.results.length} total`,
   );
 
   process.exitCode = report.ok ? 0 : 1;
