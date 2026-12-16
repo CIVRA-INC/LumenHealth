@@ -5,6 +5,7 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 *.log
+.stellar-outbox.json*
 
 # Environment — never commit real values; .env.example is the template
 .env
