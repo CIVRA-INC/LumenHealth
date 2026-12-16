@@ -13,6 +13,7 @@ RUN pnpm install --frozen-lockfile
 
 # The API imports the shared contracts package and uses a generated Prisma client.
 RUN pnpm --filter @lumen/contracts build \
+    && pnpm --filter @lumen/types build \
     && pnpm --filter @lumen/api db:generate \
     && pnpm --filter @lumen/api build
 
