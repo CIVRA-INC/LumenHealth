@@ -36,7 +36,14 @@ export class StellarClient {
    * base64-encoded over the wire).
    */
   async getManageDataValue(txHash: string, dataName: string): Promise<string | null> {
-    const page = await this.server.operations().forTransaction(txHash).call();
+    let page;
+    try {
+      page = await this.server.operations().forTransaction(txHash).call();
+    } catch (error) {
+      // Unknown transaction: an answer, not an upstream outage.
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      throw error;
+    }
 
     for (const operation of page.records) {
       if (operation.type === "manage_data" && operation.name === dataName) {

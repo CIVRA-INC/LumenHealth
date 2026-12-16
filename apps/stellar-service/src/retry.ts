@@ -6,6 +6,8 @@ export type RetryOptions = {
   factor?: number;
   /** Return false to fail immediately without retrying this particular error. */
   isRetryable?: (error: unknown) => boolean;
+  /** Called before each backoff sleep. Errors it throws are ignored. */
+  onRetry?: (info: { attempt: number; maxAttempts: number; delayMs: number; error: unknown }) => void;
   /** Injectable so tests don't need real timers. */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -47,6 +49,11 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions =
       }
 
       const delay = baseDelayMs * factor ** (attempt - 1);
+      try {
+        options.onRetry?.({ attempt, maxAttempts, delayMs: delay, error });
+      } catch {
+        // A logging hook must not change retry behaviour.
+      }
       await sleep(delay);
     }
   }

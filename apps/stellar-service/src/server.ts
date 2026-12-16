@@ -7,6 +7,7 @@ import {
 } from "./config.js";
 import { StellarClient } from "./client.js";
 import { AnchoringService, MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
+import { consoleLogger as logger, errorFields } from "./logger.js";
 import { AnchoringScheduler } from "./scheduler.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 import { createInternalApp } from "./internal-app.js";
@@ -47,19 +48,9 @@ const anchoringService = new AnchoringService(
 const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntries, {
   intervalMs: serverConfig.anchorIntervalMs,
   reconcileStaleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
-  onBatchError: (error) => {
-    console.error("[anchoring] batch attempt failed:", error);
-  },
-  onReconcileStale: ({ count, oldestAgeMs }) => {
-    console.warn(
-      `[anchoring] reconciliation: ${count} entries unanchored, oldest waiting ${Math.round(
-        oldestAgeMs / 1000,
-      )}s — forcing an extra batch attempt`,
-    );
-  },
-  onConsecutiveFailures: (count) => {
-    console.error(`[anchoring][ALERT] ${count} consecutive batch failures — anchoring pipeline is degraded`);
-  },
+  onBatchError: (error) => logger.error("anchor.batch_failed", errorFields(error)),
+  onReconcileStale: ({ count, oldestAgeMs }) => logger.warn("anchor.reconcile_stale", { count, oldestAgeMs }),
+  onConsecutiveFailures: (count) => logger.error("anchor.alert_consecutive_failures", { count }),
 });
 
 const app = createInternalApp(

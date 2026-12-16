@@ -4,6 +4,8 @@ import type { AnchorMode, BatchAnchorResult } from "@lumen/types";
 import type { StellarClient } from "./client.js";
 import { buildMerkleTree, getMerkleProof } from "./merkle.js";
 import { withRetry, type RetryOptions } from "./retry.js";
+import { consoleLogger, errorFields, type Logger } from "./logger.js";
+import { findEntryProblem } from "./entries.js";
 import { collectSignatures, InsufficientSignaturesError, type Cosigner } from "./multisig.js";
 
 export type UnanchoredEntry = {
@@ -21,6 +23,7 @@ export type AnchoringServiceOptions = {
   submitRetry?: RetryOptions;
   /** Retry policy around persisting a completed anchor result back to apps/api. */
   persistRetry?: RetryOptions;
+  logger?: Logger;
 };
 
 /** Stellar `manageData` entry names have a 64-byte limit; keep this stable. */
@@ -29,6 +32,7 @@ export const MERKLE_ROOT_DATA_NAME = "audit_merkle_root";
 export class AnchoringService {
   private readonly submitRetry: RetryOptions;
   private readonly persistRetry: RetryOptions;
+  private readonly logger: Logger;
   /**
    * Anchor results that succeeded on-chain but whose persist-back call to
    * apps/api kept failing even after retries. Kept in memory rather than
@@ -52,11 +56,15 @@ export class AnchoringService {
     // A short-of-threshold signature set will never be fixed by retrying
     // against the same cosigners, so it's excluded from retry by default —
     // unlike a Horizon network blip, retrying it would only waste attempts.
+    this.logger = options.logger ?? consoleLogger;
+    const logRetry = (operation: string): RetryOptions["onRetry"] => ({ attempt, maxAttempts, delayMs, error }) =>
+      this.logger.warn("retry.scheduled", { operation, attempt, maxAttempts, delayMs, ...errorFields(error) });
     this.submitRetry = {
+      onRetry: logRetry("submit"),
       isRetryable: (error) => !(error instanceof InsufficientSignaturesError),
       ...options.submitRetry,
     };
-    this.persistRetry = options.persistRetry ?? {};
+    this.persistRetry = { onRetry: logRetry("persist"), ...options.persistRetry };
   }
 
   /**
@@ -113,7 +121,13 @@ export class AnchoringService {
       return null;
     }
 
-    return this.anchorEntries(unanchored, "batched");
+    // One bad row from the API must not block the rest of the queue.
+    const valid = unanchored.filter((entry) => {
+      const problem = findEntryProblem([entry]);
+      if (problem) this.logger.error("anchor.entry_rejected", { auditId: entry.auditId, field: problem.field });
+      return !problem;
+    });
+    return valid.length === 0 ? null : this.anchorEntries(valid, "batched");
   }
 
   /**
@@ -138,6 +152,7 @@ export class AnchoringService {
    * critical action apart from one that waited for the routine batch.
    */
   private async anchorEntries(entries: UnanchoredEntry[], mode: AnchorMode): Promise<BatchAnchorResult> {
+    const startedAt = Date.now();
     const tree = buildMerkleTree(entries.map((entry) => entry.sha256Hash));
     const response = await withRetry(() => this.submitMerkleRoot(tree.root), this.submitRetry);
     const anchoredAt = new Date().toISOString();
@@ -152,6 +167,14 @@ export class AnchoringService {
         merkleProof: getMerkleProof(tree, index),
       })),
     };
+
+    this.logger.info("anchor.submitted", {
+      mode,
+      entryCount: entries.length,
+      merkleRoot: tree.root,
+      txHash: response.hash,
+      durationMs: Date.now() - startedAt,
+    });
 
     await this.persistWithFallback(result);
     return result;
@@ -175,8 +198,14 @@ export class AnchoringService {
     for (const result of this.pendingPersists) {
       try {
         await withRetry(() => this.persistAnchorResult(result), this.persistRetry);
-      } catch {
+        this.logger.info("persist.flushed", { txHash: result.stellarTxHash });
+      } catch (error) {
         stillPending.push(result);
+        this.logger.warn("persist.queued", {
+          txHash: result.stellarTxHash,
+          pendingCount: this.pendingPersists.length,
+          ...errorFields(error),
+        });
       }
     }
     this.pendingPersists = stillPending;
@@ -185,8 +214,13 @@ export class AnchoringService {
   private async persistWithFallback(result: BatchAnchorResult): Promise<void> {
     try {
       await withRetry(() => this.persistAnchorResult(result), this.persistRetry);
-    } catch {
+    } catch (error) {
       this.pendingPersists.push(result);
+      this.logger.warn("persist.queued", {
+        txHash: result.stellarTxHash,
+        pendingCount: this.pendingPersists.length,
+        ...errorFields(error),
+      });
     }
   }
 
