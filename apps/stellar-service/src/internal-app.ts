@@ -1,64 +1,90 @@
-import express, { type Express, type Request, type Response, type NextFunction } from "express";
+import { createHash, randomUUID } from "node:crypto";
+import express, { type Express, type Request, type Response, type NextFunction, type Router } from "express";
+import type { z } from "zod";
 import { serverConfig } from "@lumen/config";
-import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
+import {
+  CONTRACT_HEADER,
+  CONTRACT_VERSION,
+  INTERNAL_API_BASE_PATH,
+  type AnchoringHealthReport,
+  type AuditExportBundle,
+  type BatchAnchorResult,
+  type ErrorCode,
+  type ErrorEnvelope,
+  type SigningKeyRecord,
+} from "@lumen/types";
 import type { SignedPayload } from "./signing.js";
 import { verifyExportBundle } from "./verify-export.js";
 import type { UnanchoredEntry } from "./anchoring.js";
+import { InsufficientSignaturesError } from "./multisig.js";
+import { anchorImmediateSchema, signSchema, txParamsSchema, verifyExportSchema } from "./schemas.js";
 
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
 export type SignPayload = (payload: string) => SignedPayload;
 export type AnchorImmediate = (entries: UnanchoredEntry[]) => Promise<BatchAnchorResult>;
 export type GetAnchoringHealth = () => Promise<AnchoringHealthReport>;
 
-function isPlausibleUnanchoredEntries(value: unknown): value is UnanchoredEntry[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (e) =>
-        e &&
-        typeof e === "object" &&
-        typeof (e as Partial<UnanchoredEntry>).auditId === "string" &&
-        typeof (e as Partial<UnanchoredEntry>).sha256Hash === "string" &&
-        typeof (e as Partial<UnanchoredEntry>).createdAt === "string",
-    )
-  );
+const IDEMPOTENCY_TTL_MS = 10 * 60_000;
+const IDEMPOTENCY_MAX_KEYS = 1000;
+
+export function sendError(
+  res: Response,
+  status: number,
+  code: ErrorCode,
+  message: string,
+  options: { retryable?: boolean; details?: unknown } = {},
+): void {
+  const body: ErrorEnvelope = {
+    error: code,
+    message,
+    retryable: options.retryable ?? false,
+    requestId: String(res.locals.requestId),
+    ...(options.details === undefined ? {} : { details: options.details }),
+  };
+  res.status(status).json(body);
 }
 
-/**
- * Minimal shape check for an uploaded export bundle — enough to reject
- * garbage before it reaches `verifyExportBundle`, not a full schema
- * validation. `verifyExportBundle` itself is what actually determines
- * whether the *contents* are trustworthy.
- */
-function isPlausibleExportBundle(value: unknown): value is AuditExportBundle {
-  if (!value || typeof value !== "object") return false;
-  const b = value as Partial<AuditExportBundle>;
-  return (
-    typeof b.signature === "string" &&
-    typeof b.signingPublicKey === "string" &&
-    Array.isArray(b.entries) &&
-    !!b.manifest &&
-    typeof b.manifest === "object" &&
-    typeof b.manifest.clinicId === "string" &&
-    typeof b.manifest.entriesDigest === "string"
-  );
+/** Maps a thrown error to a response. Upstream detail is logged, not returned. */
+function sendFailure(res: Response, error: unknown): void {
+  console.error(`[internal-app] request ${res.locals.requestId} failed:`, error);
+  if (error instanceof InsufficientSignaturesError) {
+    sendError(res, 503, "INSUFFICIENT_SIGNATURES", "not enough cosigner weight to anchor", { retryable: true });
+    return;
+  }
+  const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+  if (status === 429) {
+    sendError(res, 429, "RATE_LIMITED", "Horizon rate limit reached", { retryable: true });
+  } else if (status === 503 || status === 504) {
+    sendError(res, 503, "HORIZON_UNAVAILABLE", "Horizon is unavailable", { retryable: true });
+  } else if (status !== undefined) {
+    sendError(res, 502, "HORIZON_ERROR", "Horizon request failed", { retryable: status >= 500 });
+  } else {
+    sendError(res, 500, "INTERNAL_ERROR", "internal error");
+  }
+}
+
+/** Parses against `schema`, answering 400 with per-field details on failure. */
+function parse<S extends z.ZodType>(res: Response, schema: S, value: unknown, code: ErrorCode): z.infer<S> | null {
+  const result = schema.safeParse(value ?? {});
+  if (result.success) return result.data;
+  sendError(res, 400, code, "request validation failed", {
+    details: result.error.issues.slice(0, 20).map((i) => ({ path: i.path.join("."), message: i.message })),
+  });
+  return null;
 }
 
 function requireInternalServiceToken(req: Request, res: Response, next: NextFunction): void {
   const token = req.header("x-internal-service-token");
   if (!token || token !== serverConfig.internalServiceToken) {
-    res.status(401).json({ error: "UNAUTHORIZED", message: "invalid or missing internal service token" });
+    sendError(res, 401, "UNAUTHORIZED", "invalid or missing internal service token");
     return;
   }
   next();
 }
 
 /**
- * Builds the internal HTTP app apps/api calls to look up the Merkle root
- * that was actually anchored on-chain for a given transaction. Kept as a
- * factory (rather than a module-level singleton) so tests can inject a
- * fake `getMerkleRootForTx` instead of hitting real Horizon.
+ * Builds the internal HTTP app apps/api calls. Routes live under
+ * `/internal/v1`; the unversioned `/internal` paths are deprecated aliases.
  */
 export function createInternalApp(
   getMerkleRootForTx: GetMerkleRootForTx,
@@ -71,111 +97,114 @@ export function createInternalApp(
   signingKeyRegistry?: SigningKeyRecord[],
 ): Express {
   const app = express();
-  app.use(express.json());
+  /** In memory only: a restart forgets keys. */
+  const idempotency = new Map<string, { bodyHash: string; expiresAt: number; result: Promise<BatchAnchorResult> }>();
+
+  app.use((_req, res, next) => {
+    res.locals.requestId = randomUUID();
+    res.setHeader(CONTRACT_HEADER, CONTRACT_VERSION);
+    next();
+  });
+  app.use(express.json({ limit: "5mb" }));
   app.use(requireInternalServiceToken);
 
-  app.post("/internal/anchor-immediate", async (req: Request, res: Response) => {
+  const router: Router = express.Router();
+
+  router.post("/anchor-immediate", async (req: Request, res: Response) => {
     if (!anchorImmediate) {
-      res.status(501).json({
-        error: "NOT_CONFIGURED",
-        message: "this process doesn't run the anchoring service",
-      });
+      sendError(res, 501, "NOT_CONFIGURED", "this process doesn't run the anchoring service");
       return;
+    }
+    const body = parse(res, anchorImmediateSchema, req.body, "INVALID_BODY");
+    if (!body) return;
+
+    const key = req.header("idempotency-key");
+    const bodyHash = createHash("sha256").update(JSON.stringify(body.entries)).digest("hex");
+    const now = Date.now();
+    for (const [stored, value] of idempotency) {
+      if (value.expiresAt <= now || idempotency.size > IDEMPOTENCY_MAX_KEYS) idempotency.delete(stored);
     }
 
-    const { entries } = req.body as { entries?: unknown };
-    if (!isPlausibleUnanchoredEntries(entries)) {
-      res.status(400).json({
-        error: "INVALID_BODY",
-        message: "entries must be a non-empty array of {auditId, sha256Hash, createdAt}",
-      });
+    const previous = key ? idempotency.get(key) : undefined;
+    if (previous && previous.bodyHash !== bodyHash) {
+      sendError(res, 422, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used for different entries");
       return;
     }
+    // The promise is stored before it settles, so concurrent retries share one submission.
+    const result = previous?.result ?? anchorImmediate(body.entries);
+    if (key && !previous) idempotency.set(key, { bodyHash, expiresAt: now + IDEMPOTENCY_TTL_MS, result });
 
     try {
-      const result = await anchorImmediate(entries);
-      res.json(result);
+      res.json(await result);
     } catch (error) {
-      res.status(502).json({
-        error: "HORIZON_ERROR",
-        message: error instanceof Error ? error.message : "failed to anchor entries immediately",
-      });
+      if (key) idempotency.delete(key);
+      sendFailure(res, error);
     }
   });
 
-  app.get("/internal/anchoring/health", async (_req: Request, res: Response) => {
+  router.get("/anchoring/health", async (_req: Request, res: Response) => {
     if (!getAnchoringHealth) {
-      res.status(501).json({
-        error: "NOT_CONFIGURED",
-        message: "this process doesn't run the anchoring scheduler",
-      });
+      sendError(res, 501, "NOT_CONFIGURED", "this process doesn't run the anchoring scheduler");
       return;
     }
-
     try {
-      const health = await getAnchoringHealth();
-      res.json(health);
+      res.json(await getAnchoringHealth());
     } catch (error) {
-      res.status(502).json({
-        error: "HEALTH_CHECK_FAILED",
-        message: error instanceof Error ? error.message : "failed to compute anchoring health",
-      });
+      sendFailure(res, error);
     }
   });
 
-  app.get("/internal/tx/:txHash/merkle-root", async (req: Request, res: Response) => {
+  router.get("/tx/:txHash/merkle-root", async (req: Request, res: Response) => {
+    const params = parse(res, txParamsSchema, req.params, "INVALID_PARAMS");
+    if (!params) return;
     try {
-      const merkleRoot = await getMerkleRootForTx(String(req.params.txHash));
+      const merkleRoot = await getMerkleRootForTx(params.txHash);
       if (merkleRoot === null) {
-        res.status(404).json({ error: "NOT_FOUND", message: "no merkle root found for that transaction" });
+        sendError(res, 404, "NOT_FOUND", "no merkle root found for that transaction");
         return;
       }
       res.json({ merkleRoot });
     } catch (error) {
-      res.status(502).json({
-        error: "HORIZON_ERROR",
-        message: error instanceof Error ? error.message : "failed to reach Horizon",
-      });
+      sendFailure(res, error);
     }
   });
 
-  app.post("/internal/verify-export", async (req: Request, res: Response) => {
-    const { bundle } = req.body as { bundle?: unknown };
-    if (!isPlausibleExportBundle(bundle)) {
-      res.status(400).json({
-        error: "INVALID_BODY",
-        message: "bundle must be a well-formed AuditExportBundle (manifest, signature, signingPublicKey, entries)",
-      });
-      return;
-    }
-
+  router.post("/verify-export", async (req: Request, res: Response) => {
+    if (!parse(res, verifyExportSchema, req.body, "INVALID_BODY")) return;
     try {
-      const report = await verifyExportBundle(bundle, getMerkleRootForTx, signingKeyRegistry);
-      res.json(report);
+      const { bundle } = req.body as { bundle: AuditExportBundle };
+      res.json(await verifyExportBundle(bundle, getMerkleRootForTx, signingKeyRegistry));
     } catch (error) {
-      res.status(502).json({
-        error: "HORIZON_ERROR",
-        message: error instanceof Error ? error.message : "failed to verify export against Stellar",
-      });
+      sendFailure(res, error);
     }
   });
 
-  app.post("/internal/sign", (req: Request, res: Response) => {
-    const { payload } = req.body as { payload?: unknown };
-    if (typeof payload !== "string" || payload.length === 0) {
-      res.status(400).json({ error: "INVALID_BODY", message: "payload must be a non-empty string" });
-      return;
-    }
-
+  router.post("/sign", (req: Request, res: Response) => {
+    const body = parse(res, signSchema, req.body, "INVALID_BODY");
+    if (!body) return;
     try {
-      const signed = signPayload(payload);
-      res.json(signed);
+      res.json(signPayload(body.payload));
     } catch (error) {
-      res.status(500).json({
-        error: "SIGNING_ERROR",
-        message: error instanceof Error ? error.message : "failed to sign payload",
-      });
+      console.error(`[internal-app] request ${res.locals.requestId} signing failed:`, error);
+      sendError(res, 500, "SIGNING_ERROR", "failed to sign payload");
     }
+  });
+
+  app.use(INTERNAL_API_BASE_PATH, router);
+  app.use(
+    "/internal",
+    (_req, res, next) => {
+      res.setHeader("Deprecation", "true");
+      next();
+    },
+    router,
+  );
+
+  // Malformed JSON and oversized bodies get the same envelope.
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = (error as { status?: number }).status;
+    if (status && status < 500) sendError(res, status, "INVALID_BODY", "request body could not be read");
+    else sendFailure(res, error);
   });
 
   return app;

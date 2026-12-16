@@ -62,3 +62,15 @@ previous one is still running") assert this directly: two overlapping
 `runBatch()` calls never interleave their `submitTransaction` calls, and a
 second overlapping call re-fetches after the first has persisted, so it
 finds nothing left to re-anchor.
+
+## Internal API contract (v1)
+
+Routes live under `/internal/v1`. The unversioned `/internal` paths still answer,
+with a `Deprecation: true` header, and will be removed after one release. Every
+response carries `x-stellar-service-contract: 1`.
+
+Errors are `{ error, message, retryable, requestId, details? }`; the codes are
+the `ErrorCode` type in `@lumen/types`.
+
+`POST /internal/v1/anchor-immediate` accepts an `Idempotency-Key` header. The
+result is cached in memory for 10 minutes, so a restart forgets it.

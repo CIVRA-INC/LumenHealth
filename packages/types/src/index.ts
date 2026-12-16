@@ -7,6 +7,7 @@ export * from "./merkle.js";
 export * from "./anchoring-health.js";
 export * from "./signing-keys.js";
 export * from "./chain.js";
+export * from "./internal-api.js";
 
 export type PaymentIntent = {
   id: string;

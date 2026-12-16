@@ -55,13 +55,13 @@ async function req(
 describe("GET /internal/tx/:txHash/merkle-root", () => {
   it("rejects requests without a valid internal service token", async () => {
     const app = createInternalApp(async () => "some-root", fakeSignPayload);
-    const { status } = await req(app, "/internal/tx/tx-1/merkle-root");
+    const { status } = await req(app, "/internal/tx/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/merkle-root");
     expect(status).toBe(401);
   });
 
   it("rejects requests with the wrong token", async () => {
     const app = createInternalApp(async () => "some-root", fakeSignPayload);
-    const { status } = await req(app, "/internal/tx/tx-1/merkle-root", { token: "wrong-token" });
+    const { status } = await req(app, "/internal/tx/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/merkle-root", { token: "wrong-token" });
     expect(status).toBe(401);
   });
 
@@ -69,18 +69,18 @@ describe("GET /internal/tx/:txHash/merkle-root", () => {
     const getMerkleRootForTx = vi.fn(async (txHash: string) => `root-for-${txHash}`);
     const app = createInternalApp(getMerkleRootForTx, fakeSignPayload);
 
-    const { status, body } = await req(app, "/internal/tx/tx-abc/merkle-root", {
+    const { status, body } = await req(app, "/internal/tx/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/merkle-root", {
       token: serverConfig.internalServiceToken,
     });
 
     expect(status).toBe(200);
-    expect(body).toEqual({ merkleRoot: "root-for-tx-abc" });
-    expect(getMerkleRootForTx).toHaveBeenCalledWith("tx-abc");
+    expect(body).toEqual({ merkleRoot: "root-for-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" });
+    expect(getMerkleRootForTx).toHaveBeenCalledWith("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
   });
 
   it("returns 404 when the transaction has no merkle root data entry", async () => {
     const app = createInternalApp(async () => null, fakeSignPayload);
-    const { status, body } = await req(app, "/internal/tx/tx-missing/merkle-root", {
+    const { status, body } = await req(app, "/internal/tx/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/merkle-root", {
       token: serverConfig.internalServiceToken,
     });
 
@@ -90,9 +90,9 @@ describe("GET /internal/tx/:txHash/merkle-root", () => {
 
   it("returns 502 when the lookup throws (e.g. Horizon unreachable)", async () => {
     const app = createInternalApp(async () => {
-      throw new Error("horizon down");
+      throw Object.assign(new Error("horizon down"), { response: { status: 500 } });
     }, fakeSignPayload);
-    const { status, body } = await req(app, "/internal/tx/tx-1/merkle-root", {
+    const { status, body } = await req(app, "/internal/tx/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/merkle-root", {
       token: serverConfig.internalServiceToken,
     });
 
@@ -285,7 +285,7 @@ describe("POST /internal/verify-export", () => {
 });
 
 describe("POST /internal/anchor-immediate", () => {
-  const entries = [{ auditId: "a-1", sha256Hash: "h1", createdAt: "2026-01-01T00:00:00.000Z" }];
+  const entries = [{ auditId: "a-1", sha256Hash: "a".repeat(64), createdAt: "2026-01-01T00:00:00.000Z" }];
 
   it("rejects requests without a valid internal service token", async () => {
     const app = createInternalApp(async () => null, fakeSignPayload, vi.fn());
