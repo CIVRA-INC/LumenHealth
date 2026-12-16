@@ -17,5 +17,7 @@ export type AnchoringHealthReport = {
   oldestUnanchoredAgeMs: number | null;
   /** Anchor results that succeeded on-chain but are still waiting to be persisted back to apps/api. */
   pendingPersistCount: number;
+  /** Result of comparing the live anchor account with local config. */
+  anchorAccount?: { ok: boolean; mismatches: string[] };
   checkedAt: string;
 };
