@@ -8,6 +8,9 @@ import {
 } from "./config.js";
 import { StellarClient } from "./client.js";
 import { AnchoringService, MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
+import { FileOutbox } from "./outbox.js";
+import { findOrphanedAnchors, type OrphanedAnchor } from "./orphans.js";
+import { assertServiceTokenConfigured } from "./token.js";
 import { AnchoringScheduler } from "./scheduler.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 import { createInternalApp } from "./internal-app.js";
@@ -44,11 +47,25 @@ const anchoringService = new AnchoringService(
   requiredWeight,
   fetchUnanchoredEntries,
   persistAnchorResult,
+  { outbox: new FileOutbox(process.env.STELLAR_OUTBOX_PATH?.trim() || ".stellar-outbox.json") },
 );
+
+let orphans: OrphanedAnchor[] = [];
+async function scanForOrphans(): Promise<void> {
+  try {
+    orphans = await findOrphanedAnchors(client, anchorAccountPublicKey, MERKLE_ROOT_DATA_NAME, anchoringService.knownTxHashes());
+    if (orphans.length > 0) {
+      console.error(`[anchoring][ALERT] ${orphans.length} on-chain anchors have no write-back on record`);
+    }
+  } catch (error) {
+    console.error("[anchoring] orphan scan failed:", error);
+  }
+}
 
 const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntries, {
   intervalMs: serverConfig.anchorIntervalMs,
   reconcileStaleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
+  getOrphans: () => orphans,
   onBatchError: (error) => {
     console.error("[anchoring] batch attempt failed:", error);
   },
@@ -80,6 +97,9 @@ console.log(
   `[anchoring] starting scheduler: interval=${serverConfig.anchorIntervalMs}ms, ` +
     `staleThreshold=${serverConfig.anchorReconcileStaleThresholdMs}ms, network=${network.network}`,
 );
+// Drain anything left over from a previous run before looking for orphans.
+void anchoringService.flushPendingPersists().then(scanForOrphans, (error) => console.error("[anchoring] startup drain failed:", error));
+setInterval(() => void scanForOrphans(), 60 * 60_000).unref();
 scheduler.start();
 
 function shutdown(signal: string): void {

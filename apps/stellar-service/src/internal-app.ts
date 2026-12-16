@@ -3,6 +3,7 @@ import { serverConfig } from "@lumen/config";
 import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
 import type { SignedPayload } from "./signing.js";
 import { verifyExportBundle } from "./verify-export.js";
+import { tokensMatch } from "./token.js";
 import type { UnanchoredEntry } from "./anchoring.js";
 
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
@@ -47,7 +48,7 @@ function isPlausibleExportBundle(value: unknown): value is AuditExportBundle {
 
 function requireInternalServiceToken(req: Request, res: Response, next: NextFunction): void {
   const token = req.header("x-internal-service-token");
-  if (!token || token !== serverConfig.internalServiceToken) {
+  if (!tokensMatch(token, serverConfig.internalServiceToken)) {
     res.status(401).json({ error: "UNAUTHORIZED", message: "invalid or missing internal service token" });
     return;
   }
