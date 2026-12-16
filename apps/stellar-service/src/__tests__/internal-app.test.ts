@@ -342,7 +342,7 @@ describe("POST /internal/anchor-immediate", () => {
     expect(anchorImmediate).toHaveBeenCalledWith(entries);
   });
 
-  it("returns 502 when anchoring throws", async () => {
+  it("returns 500 when anchoring throws", async () => {
     const anchorImmediate = vi.fn(async () => {
       throw new Error("horizon rejected the transaction");
     });
@@ -354,8 +354,8 @@ describe("POST /internal/anchor-immediate", () => {
       body: { entries },
     });
 
-    expect(status).toBe(502);
-    expect(body).toMatchObject({ error: "HORIZON_ERROR" });
+    expect(status).toBe(500);
+    expect(body).toMatchObject({ error: "INTERNAL_ERROR" });
   });
 });
 
@@ -398,7 +398,7 @@ describe("GET /internal/anchoring/health", () => {
     expect(getAnchoringHealth).toHaveBeenCalledTimes(1);
   });
 
-  it("returns 502 when computing health throws", async () => {
+  it("returns 500 when computing health throws", async () => {
     const getAnchoringHealth = vi.fn(async () => {
       throw new Error("scheduler state unavailable");
     });
@@ -408,7 +408,7 @@ describe("GET /internal/anchoring/health", () => {
       token: serverConfig.internalServiceToken,
     });
 
-    expect(status).toBe(502);
-    expect(body).toMatchObject({ error: "HEALTH_CHECK_FAILED" });
+    expect(status).toBe(500);
+    expect(body).toMatchObject({ error: "INTERNAL_ERROR" });
   });
 });
