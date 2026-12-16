@@ -1,5 +1,6 @@
 import { Horizon } from "@stellar/stellar-sdk";
 import type { StellarNetworkConfig } from "./config.js";
+import { lookupAnchor, type OnChainAnchor } from "./anchor-lookup.js";
 
 /**
  * Thin, typed wrapper around `Horizon.Server`. Keeps the raw SDK client out
@@ -36,7 +37,14 @@ export class StellarClient {
    * base64-encoded over the wire).
    */
   async getManageDataValue(txHash: string, dataName: string): Promise<string | null> {
-    const page = await this.server.operations().forTransaction(txHash).call();
+    let page;
+    try {
+      page = await this.server.operations().forTransaction(txHash).call();
+    } catch (error) {
+      // Unknown transaction: an answer, not an upstream outage.
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      throw error;
+    }
 
     for (const operation of page.records) {
       if (operation.type === "manage_data" && operation.name === dataName) {
@@ -46,6 +54,11 @@ export class StellarClient {
     }
 
     return null;
+  }
+
+  /** Like `getManageDataValue`, but also reports which account wrote the value. */
+  async getAnchor(txHash: string, dataName: string): Promise<OnChainAnchor | null> {
+    return lookupAnchor(this.server, txHash, dataName);
   }
 
   /** Escape hatch for calls not yet wrapped by this client. */
