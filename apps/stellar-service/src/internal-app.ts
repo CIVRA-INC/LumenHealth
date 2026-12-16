@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { serverConfig } from "@lumen/config";
 import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
@@ -5,6 +6,10 @@ import type { SignedPayload } from "./signing.js";
 import { verifyExportBundle, type GetOnChainMerkleRoot } from "./verify-export.js";
 import type { UnanchoredEntry } from "./anchoring.js";
 
+export const MAX_SIGN_PAYLOAD_BYTES = 64 * 1024;
+
+export type SignAuditLog = (record: Record<string, unknown>) => void;
+export type GetAccountStatus = () => Promise<{ ok: boolean; mismatches: string[] }>;
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
 export type SignPayload = (payload: string) => SignedPayload;
 export type AnchorImmediate = (entries: UnanchoredEntry[]) => Promise<BatchAnchorResult>;
@@ -58,7 +63,8 @@ export function createInternalApp(
   anchorSource?: { lookup: GetOnChainMerkleRoot; accounts: readonly string[] },
 ): Express {
   const app = express();
-  app.use(express.json());
+  // Above the sign limit so an oversized payload gets the 413 from the route.
+  app.use(express.json({ limit: "1mb" }));
   app.use(requireInternalServiceToken);
 
   app.post("/internal/anchor-immediate", async (req: Request, res: Response) => {
@@ -111,7 +117,7 @@ export function createInternalApp(
 
     try {
       const health = await getAnchoringHealth();
-      res.json(health);
+      res.json(getAccountStatus ? { ...health, anchorAccount: await getAccountStatus() } : health);
     } catch (error) {
       logger.error("request.failed", { path: req.path, ...errorFields(error) });
       res.status(502).json({
@@ -172,8 +178,21 @@ export function createInternalApp(
       return;
     }
 
+    const byteLength = Buffer.byteLength(payload, "utf8");
+    if (byteLength > MAX_SIGN_PAYLOAD_BYTES) {
+      res.status(413).json({ error: "PAYLOAD_TOO_LARGE", message: "payload is too large to sign" });
+      return;
+    }
+
+    // Enough to identify what was signed without logging the payload itself.
+    const record = {
+      time: new Date().toISOString(),
+      payloadSha256Prefix: createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 12),
+      byteLength,
+    };
     try {
       const signed = signPayload(payload);
+      signAuditLog({ ...record, publicKey: signed.publicKey, outcome: "signed" });
       res.json(signed);
     } catch (error) {
       logger.error("request.failed", { path: req.path, ...errorFields(error) });

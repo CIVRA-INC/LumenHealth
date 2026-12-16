@@ -15,6 +15,8 @@ import { AnchoringScheduler } from "./scheduler.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 import { createInternalApp } from "./internal-app.js";
 import { signPayload } from "./signing.js";
+import { findAccountMismatches } from "./account-check.js";
+import { assertProductionToken } from "./service-token.js";
 
 /**
  * The persistent stellar-service process: serves the internal HTTP API
@@ -80,6 +82,23 @@ const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntrie
     console.error(`[anchoring][ALERT] ${count} consecutive batch failures — anchoring pipeline is degraded`);
   },
 });
+
+async function getAccountStatus(): Promise<{ ok: boolean; mismatches: string[] }> {
+  try {
+    const account = await client.loadAccount(anchorAccountPublicKey);
+    const mismatches = findAccountMismatches(anchorAccountPublicKey, account, cosigners, requiredWeight);
+    return { ok: mismatches.length === 0, mismatches };
+  } catch {
+    return { ok: false, mismatches: ["anchor account could not be loaded"] };
+  }
+}
+
+const accountStatus = await getAccountStatus();
+if (!accountStatus.ok) {
+  const detail = `[stellar-service] anchor account does not match config:\n  ${accountStatus.mismatches.join("\n  ")}`;
+  if (process.env.NODE_ENV === "production") throw new Error(detail);
+  console.warn(detail);
+}
 
 const app = createInternalApp(
   (txHash) => client.getManageDataValue(txHash, MERKLE_ROOT_DATA_NAME),

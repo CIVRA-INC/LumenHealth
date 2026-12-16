@@ -18,7 +18,10 @@ export function signPayload(keypair: Keypair, payload: string): SignedPayload {
 export function verifyPayloadSignature(publicKey: string, payload: string, signature: string): boolean {
   try {
     const keypair = Keypair.fromPublicKey(publicKey);
-    return keypair.verify(Buffer.from(payload, "utf8"), Buffer.from(signature, "base64"));
+    const bytes = Buffer.from(signature, "base64");
+    // Node's decoder skips invalid characters, so require the canonical form.
+    if (bytes.length !== 64 || bytes.toString("base64") !== signature) return false;
+    return keypair.verify(Buffer.from(payload, "utf8"), bytes);
   } catch {
     return false;
   }
