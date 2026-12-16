@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { serverConfig } from "@lumen/config";
 import type { AnchoringHealthReport, AuditExportBundle, BatchAnchorResult, SigningKeyRecord } from "@lumen/types";
 import type { SignedPayload } from "./signing.js";
 import { verifyExportBundle } from "./verify-export.js";
+import { logger } from "./logger.js";
 import type { UnanchoredEntry } from "./anchoring.js";
 
 export type GetMerkleRootForTx = (txHash: string) => Promise<string | null>;
@@ -69,8 +71,35 @@ export function createInternalApp(
   getAnchoringHealth?: GetAnchoringHealth,
   /** Server-controlled, not client-supplied — a caller-provided registry could just claim any key is authorized. */
   signingKeyRegistry?: SigningKeyRecord[],
+  /** Readiness check for `/readyz`. Omitted means always ready. */
+  isReady?: () => Promise<boolean>,
 ): Express {
   const app = express();
+  app.use((req, res, next) => {
+    const requestId = req.header("x-request-id")?.slice(0, 128) || randomUUID();
+    const startedAt = Date.now();
+    res.setHeader("x-request-id", requestId);
+    res.on("finish", () => {
+      logger.info("request", {
+        requestId,
+        method: req.method,
+        route: req.route?.path ?? "unmatched",
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      });
+    });
+    next();
+  });
+
+  // Probes come before auth and body parsing and return no detail.
+  app.get("/livez", (_req, res) => {
+    res.json({ status: "ok" });
+  });
+  app.get("/readyz", async (_req, res) => {
+    const ready = isReady ? await isReady().catch(() => false) : true;
+    res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "not_ready" });
+  });
+
   app.use(express.json());
   app.use(requireInternalServiceToken);
 

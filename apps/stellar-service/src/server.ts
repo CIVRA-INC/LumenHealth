@@ -11,6 +11,7 @@ import { AnchoringScheduler } from "./scheduler.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 import { createInternalApp } from "./internal-app.js";
 import { signPayload } from "./signing.js";
+import { logger } from "./logger.js";
 
 /**
  * The persistent stellar-service process: serves the internal HTTP API
@@ -47,20 +48,26 @@ const anchoringService = new AnchoringService(
 const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntries, {
   intervalMs: serverConfig.anchorIntervalMs,
   reconcileStaleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
-  onBatchError: (error) => {
-    console.error("[anchoring] batch attempt failed:", error);
-  },
+  onBatchError: (error) => logger.error("anchoring batch attempt failed", { error }),
   onReconcileStale: ({ count, oldestAgeMs }) => {
-    console.warn(
-      `[anchoring] reconciliation: ${count} entries unanchored, oldest waiting ${Math.round(
-        oldestAgeMs / 1000,
-      )}s — forcing an extra batch attempt`,
-    );
+    logger.warn("anchoring reconciliation forcing an extra batch", { count, oldestAgeMs });
   },
   onConsecutiveFailures: (count) => {
-    console.error(`[anchoring][ALERT] ${count} consecutive batch failures — anchoring pipeline is degraded`);
+    logger.error("[ALERT] anchoring pipeline is degraded", { consecutiveFailures: count });
   },
 });
+
+let shuttingDown = false;
+let horizonCheck = { at: 0, healthy: false };
+
+async function isReady(): Promise<boolean> {
+  if (shuttingDown || !scheduler.isRunning) return false;
+  // Cached so frequent probes don't turn into Horizon traffic.
+  if (Date.now() - horizonCheck.at > 10_000) {
+    horizonCheck = { at: Date.now(), healthy: await client.isHealthy() };
+  }
+  return horizonCheck.healthy;
+}
 
 const app = createInternalApp(
   (txHash) => client.getManageDataValue(txHash, MERKLE_ROOT_DATA_NAME),
@@ -68,20 +75,23 @@ const app = createInternalApp(
   (entries) => anchoringService.anchorImmediate(entries),
   () => scheduler.getHealth(),
   signingKeyRegistry,
+  isReady,
 );
 
 app.listen(serverConfig.stellarServicePort, () => {
-  console.log(`stellar-service internal API listening on :${serverConfig.stellarServicePort}`);
+  logger.info("internal API listening", { port: serverConfig.stellarServicePort });
 });
 
-console.log(
-  `[anchoring] starting scheduler: interval=${serverConfig.anchorIntervalMs}ms, ` +
-    `staleThreshold=${serverConfig.anchorReconcileStaleThresholdMs}ms, network=${network.network}`,
-);
+logger.info("starting anchoring scheduler", {
+  intervalMs: serverConfig.anchorIntervalMs,
+  staleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
+  network: network.network,
+});
 scheduler.start();
 
 function shutdown(signal: string): void {
-  console.log(`[stellar-service] received ${signal}, stopping scheduler`);
+  logger.info("stopping scheduler", { signal });
+  shuttingDown = true;
   scheduler.stop();
   process.exit(0);
 }
