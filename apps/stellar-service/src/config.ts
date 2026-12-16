@@ -90,6 +90,20 @@ export type AnchorMultisigSetup = {
   requiredWeight: number;
 };
 
+const REQUIRED_VARIABLES = [
+  "STELLAR_ANCHOR_ACCOUNT_PUBLIC_KEY",
+  "STELLAR_ANCHOR_COSIGNER_SECRETS",
+  "STELLAR_EXPORT_SIGNING_SECRET",
+] as const;
+
+/** Reports every missing required variable at once, instead of one per restart. */
+export function assertRequiredEnv(env: NodeJS.ProcessEnv = process.env): void {
+  const missing = REQUIRED_VARIABLES.filter((name) => !env[name]?.trim());
+  if (missing.length > 0) {
+    throw new Error(`[stellar-service] Missing required environment variables: ${missing.join(", ")}`);
+  }
+}
+
 /** Assembles everything `AnchoringService` needs to submit multisig anchor transactions, from env config. */
 export function loadAnchorMultisigSetup(): AnchorMultisigSetup {
   const anchorAccountPublicKey = loadAnchorAccountPublicKey();
