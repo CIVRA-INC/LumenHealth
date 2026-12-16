@@ -10,12 +10,13 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "lint": "node -e \"console.log('stellar lint: add stronger checks in milestone work')\""
+    "lint": "node -e \"console.log('stellar lint: add stronger checks in milestone work')\"",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@lumen/config": "workspace:*",
     "@lumen/types": "workspace:*",
-    "@stellar/stellar-sdk": "^14.6.1",
+    "@stellar/stellar-sdk": "14.6.1",
     "express": "^5.2.1"
   },
   "devDependencies": {
@@ -23,6 +24,7 @@
     "@types/node": "^24.10.1",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.7"
+    "vitest": "^4.1.7",
+    "@vitest/coverage-v8": "^4.1.7"
   }
 }

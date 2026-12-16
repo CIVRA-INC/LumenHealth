@@ -1,17 +1,12 @@
 import { Operation, TransactionBuilder, BASE_FEE } from "@stellar/stellar-sdk";
 import type { Keypair, Horizon } from "@stellar/stellar-sdk";
-import type { AnchorMode, BatchAnchorResult } from "@lumen/types";
+import type { AnchorMode, BatchAnchorResult, UnanchoredEntry } from "@lumen/types";
 import type { StellarClient } from "./client.js";
 import { buildMerkleTree, getMerkleProof } from "./merkle.js";
 import { withRetry, type RetryOptions } from "./retry.js";
 import { collectSignatures, InsufficientSignaturesError, type Cosigner } from "./multisig.js";
 
-export type UnanchoredEntry = {
-  auditId: string;
-  sha256Hash: string;
-  /** Lets a reconciliation pass tell a freshly-unanchored entry apart from one that's been stuck for hours. */
-  createdAt: string;
-};
+export type { UnanchoredEntry };
 
 export type FetchUnanchoredEntries = () => Promise<UnanchoredEntry[]>;
 export type PersistAnchorResult = (result: BatchAnchorResult) => Promise<void>;

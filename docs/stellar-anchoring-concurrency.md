@@ -62,3 +62,15 @@ previous one is still running") assert this directly: two overlapping
 `runBatch()` calls never interleave their `submitTransaction` calls, and a
 second overlapping call re-fetches after the first has persisted, so it
 finds nothing left to re-anchor.
+
+## Wire contract changes
+
+- Health report gained optional `network` and `serviceVersion`.
+- `UnanchoredEntry` moved to `@lumen/types`.
+
+## Upgrading the Stellar SDK
+
+The version is pinned exactly because this library builds and signs the
+transactions. To upgrade: bump it, read the changelog for transaction, XDR and
+Horizon response changes, run the service tests, then anchor once on testnet
+and verify that transaction.

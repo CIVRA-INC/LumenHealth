@@ -1,6 +1,13 @@
 import { Horizon } from "@stellar/stellar-sdk";
 import type { StellarNetworkConfig } from "./config.js";
 
+export class InvalidMerkleRootError extends Error {
+  constructor(readonly txHash: string) {
+    super(`transaction ${txHash} holds a value that is not a 64-character hex merkle root`);
+    this.name = "InvalidMerkleRootError";
+  }
+}
+
 /**
  * Thin, typed wrapper around `Horizon.Server`. Keeps the raw SDK client out
  * of the rest of the codebase so call sites depend on a narrow, testable
@@ -41,7 +48,10 @@ export class StellarClient {
     for (const operation of page.records) {
       if (operation.type === "manage_data" && operation.name === dataName) {
         const raw = operation.value;
-        return raw ? raw.toString("utf8") : null;
+        if (!raw) return null;
+        const root = raw.toString("utf8");
+        if (!/^[0-9a-f]{64}$/.test(root)) throw new InvalidMerkleRootError(txHash);
+        return root;
       }
     }
 
