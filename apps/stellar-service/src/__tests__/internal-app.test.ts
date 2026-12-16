@@ -283,7 +283,7 @@ describe("POST /internal/verify-export", () => {
 });
 
 describe("POST /internal/anchor-immediate", () => {
-  const entries = [{ auditId: "a-1", sha256Hash: "h1", createdAt: "2026-01-01T00:00:00.000Z" }];
+  const entries = [{ auditId: "a-1", sha256Hash: "a".repeat(64), createdAt: "2026-01-01T00:00:00.000Z" }];
 
   it("rejects requests without a valid internal service token", async () => {
     const app = createInternalApp(async () => null, fakeSignPayload, vi.fn());
