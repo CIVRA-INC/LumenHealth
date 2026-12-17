@@ -51,8 +51,15 @@ export function loadAnchorCosignerKeypairs(): Keypair[] {
  * quorum shortcut.
  */
 export function loadAnchorRequiredWeight(cosignerCount: number): number {
-  const raw = stellarServiceConfig.anchorRequiredWeight;
-  return raw ? Number(raw) : cosignerCount;
+  const raw = process.env.STELLAR_ANCHOR_REQUIRED_WEIGHT?.trim();
+  if (!raw) return cosignerCount;
+  const weight = Number(raw);
+  if (!Number.isInteger(weight) || weight < 1 || weight > cosignerCount) {
+    throw new Error(
+      `[stellar-service] STELLAR_ANCHOR_REQUIRED_WEIGHT must be a whole number from 1 to ${cosignerCount}, got "${raw}"`,
+    );
+  }
+  return weight;
 }
 
 /**
@@ -71,6 +78,20 @@ export type AnchorMultisigSetup = {
   cosigners: Cosigner[];
   requiredWeight: number;
 };
+
+const REQUIRED_VARIABLES = [
+  "STELLAR_ANCHOR_ACCOUNT_PUBLIC_KEY",
+  "STELLAR_ANCHOR_COSIGNER_SECRETS",
+  "STELLAR_EXPORT_SIGNING_SECRET",
+] as const;
+
+/** Reports every missing required variable at once, instead of one per restart. */
+export function assertRequiredEnv(env: NodeJS.ProcessEnv = process.env): void {
+  const missing = REQUIRED_VARIABLES.filter((name) => !env[name]?.trim());
+  if (missing.length > 0) {
+    throw new Error(`[stellar-service] Missing required environment variables: ${missing.join(", ")}`);
+  }
+}
 
 /** Assembles everything `AnchoringService` needs to submit multisig anchor transactions, from env config. */
 export function loadAnchorMultisigSetup(): AnchorMultisigSetup {

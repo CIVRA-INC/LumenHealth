@@ -29,6 +29,8 @@ export type AnchoringSchedulerOptions = {
   /** Called once the consecutive-failure count reaches `maxConsecutiveFailures`, and again on every failure after that. */
   onConsecutiveFailures?: (count: number) => void;
   now?: () => number;
+  /** Latest orphaned-anchor scan, included in the health report. */
+  getOrphans?: () => AnchoringHealthReport["orphanedAnchors"];
   setIntervalFn?: (handler: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearIntervalFn?: (handle: ReturnType<typeof setInterval>) => void;
 };
@@ -168,6 +170,7 @@ export class AnchoringScheduler {
       unanchoredCount,
       oldestUnanchoredAgeMs,
       pendingPersistCount: this.anchoringService.pendingPersistCount,
+      orphanedAnchors: this.options.getOrphans?.() ?? [],
       checkedAt: new Date(now()).toISOString(),
     };
   }
