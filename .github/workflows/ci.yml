@@ -36,6 +36,24 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
 
+  stellar-service:
+    name: Stellar service
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:shared
+      - run: pnpm --filter @lumen/stellar-service typecheck
+      - run: pnpm --filter @lumen/stellar-service lint
+      - run: pnpm --filter @lumen/stellar-service test:coverage
+      - run: pnpm --filter @lumen/stellar-service build
+
   container-build:
     name: Production API image build
     runs-on: ubuntu-latest
@@ -128,7 +146,7 @@ jobs:
 
   publish-api:
     name: Publish API image to GHCR
-    needs: [quality, container-build, test, e2e]
+    needs: [quality, stellar-service, container-build, test, e2e]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
