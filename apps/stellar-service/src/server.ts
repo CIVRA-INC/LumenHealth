@@ -47,6 +47,11 @@ const { anchorAccountPublicKey, cosigners, requiredWeight } = loadAnchorMultisig
 // Deliberately not an anchor cosigner key — see loadExportSigningKeypair.
 const exportSigningKeypair = loadExportSigningKeypair();
 const signingKeyRegistry = loadSigningKeyRegistry();
+assertKeySeparation(
+  exportSigningKeypair.publicKey(),
+  cosigners.map((cosigner) => cosigner.publicKey),
+  signingKeyRegistry,
+);
 
 const anchoringService = new AnchoringService(
   client,
