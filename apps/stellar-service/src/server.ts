@@ -4,6 +4,7 @@ import { serverConfig } from "@lumen/config";
 import type { SigningKeyRecord } from "@lumen/types";
 import type { Keypair } from "@stellar/stellar-sdk";
 import {
+  assertRequiredEnv,
   loadNetworkConfig,
   loadAnchorMultisigSetup,
   loadExportSigningKeypair,
@@ -11,11 +12,16 @@ import {
   type AnchorMultisigSetup,
 } from "./config.js";
 import { StellarClient } from "./client.js";
-import { AnchoringService, MERKLE_ROOT_DATA_NAME, type FetchUnanchoredEntries, type PersistAnchorResult } from "./anchoring.js";
+import { AnchoringService, MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
+import { FileOutbox } from "./outbox.js";
+import { findOrphanedAnchors, type OrphanedAnchor } from "./orphans.js";
+import { assertServiceTokenConfigured } from "./token.js";
 import { AnchoringScheduler } from "./scheduler.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 import { createInternalApp } from "./internal-app.js";
 import { signPayload } from "./signing.js";
+import { findAccountMismatches } from "./account-check.js";
+import { assertProductionToken } from "./service-token.js";
 
 export type ServerDeps = {
   client: StellarClient;
@@ -34,82 +40,98 @@ export type ServerDeps = {
  * `AnchoringService` (see docs/stellar-anchoring-concurrency.md for why it
  * must be one instance). Nothing starts until the caller says so.
  */
-export function createServer(deps: ServerDeps) {
-  const { client, multisig, exportSigningKeypair } = deps;
-  const anchoringService = new AnchoringService(
-    client,
-    multisig.anchorAccountPublicKey,
-    multisig.cosigners,
-    multisig.requiredWeight,
-    deps.fetchUnanchored,
-    deps.persist,
-  );
+assertRequiredEnv();
+const network = loadNetworkConfig();
+const client = new StellarClient(network);
+const { anchorAccountPublicKey, cosigners, requiredWeight } = loadAnchorMultisigSetup();
+// Deliberately not an anchor cosigner key — see loadExportSigningKeypair.
+const exportSigningKeypair = loadExportSigningKeypair();
+const signingKeyRegistry = loadSigningKeyRegistry();
 
-  const scheduler = new AnchoringScheduler(anchoringService, deps.fetchUnanchored, {
-    intervalMs: deps.intervalMs,
-    reconcileStaleThresholdMs: deps.reconcileStaleThresholdMs,
-    onBatchError: (error) => {
-      console.error("[anchoring] batch attempt failed:", error);
-    },
-    onReconcileStale: ({ count, oldestAgeMs }) => {
-      console.warn(
-        `[anchoring] reconciliation: ${count} entries unanchored, oldest waiting ${Math.round(
-          oldestAgeMs / 1000,
-        )}s — forcing an extra batch attempt`,
-      );
-    },
-    onConsecutiveFailures: (count) => {
-      console.error(`[anchoring][ALERT] ${count} consecutive batch failures — anchoring pipeline is degraded`);
-    },
-  });
+const anchoringService = new AnchoringService(
+  client,
+  anchorAccountPublicKey,
+  cosigners,
+  requiredWeight,
+  fetchUnanchoredEntries,
+  persistAnchorResult,
+  { outbox: new FileOutbox(process.env.STELLAR_OUTBOX_PATH?.trim() || ".stellar-outbox.json") },
+);
 
-  const app = createInternalApp(
-    (txHash) => client.getManageDataValue(txHash, MERKLE_ROOT_DATA_NAME),
-    (payload) => signPayload(exportSigningKeypair, payload),
-    (entries) => anchoringService.anchorImmediate(entries),
-    async () => ({
-      ...(await scheduler.getHealth()),
-      network: client.network.network,
-      serviceVersion: deps.serviceVersion,
-    }),
-    deps.signingKeyRegistry,
-  );
-
-  return { app, scheduler, anchoringService };
+let orphans: OrphanedAnchor[] = [];
+async function scanForOrphans(): Promise<void> {
+  try {
+    orphans = await findOrphanedAnchors(client, anchorAccountPublicKey, MERKLE_ROOT_DATA_NAME, anchoringService.knownTxHashes());
+    if (orphans.length > 0) {
+      console.error(`[anchoring][ALERT] ${orphans.length} on-chain anchors have no write-back on record`);
+    }
+  } catch (error) {
+    console.error("[anchoring] orphan scan failed:", error);
+  }
 }
 
-function main(): void {
-  const network = loadNetworkConfig();
-  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-  const { app, scheduler } = createServer({
-    client: new StellarClient(network),
-    multisig: loadAnchorMultisigSetup(),
-    // Deliberately not an anchor cosigner key — see loadExportSigningKeypair.
-    exportSigningKeypair: loadExportSigningKeypair(),
-    signingKeyRegistry: loadSigningKeyRegistry(),
-    fetchUnanchored: fetchUnanchoredEntries,
-    persist: persistAnchorResult,
-    intervalMs: serverConfig.anchorIntervalMs,
-    reconcileStaleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
-    serviceVersion: version,
-  });
+const scheduler = new AnchoringScheduler(anchoringService, fetchUnanchoredEntries, {
+  intervalMs: serverConfig.anchorIntervalMs,
+  reconcileStaleThresholdMs: serverConfig.anchorReconcileStaleThresholdMs,
+  getOrphans: () => orphans,
+  onBatchError: (error) => {
+    console.error("[anchoring] batch attempt failed:", error);
+  },
+  onReconcileStale: ({ count, oldestAgeMs }) => {
+    logger.warn("anchoring reconciliation forcing an extra batch", { count, oldestAgeMs });
+  },
+  onConsecutiveFailures: (count) => {
+    logger.error("[ALERT] anchoring pipeline is degraded", { consecutiveFailures: count });
+  },
+});
 
-  app.listen(serverConfig.stellarServicePort, () => {
-    console.log(`stellar-service internal API listening on :${serverConfig.stellarServicePort}`);
-  });
-  console.log(
-    `[anchoring] starting scheduler: interval=${serverConfig.anchorIntervalMs}ms, ` +
-      `staleThreshold=${serverConfig.anchorReconcileStaleThresholdMs}ms, network=${network.network}`,
-  );
-  scheduler.start();
+async function getAccountStatus(): Promise<{ ok: boolean; mismatches: string[] }> {
+  try {
+    const account = await client.loadAccount(anchorAccountPublicKey);
+    const mismatches = findAccountMismatches(anchorAccountPublicKey, account, cosigners, requiredWeight);
+    return { ok: mismatches.length === 0, mismatches };
+  } catch {
+    return { ok: false, mismatches: ["anchor account could not be loaded"] };
+  }
+}
 
-  const shutdown = (signal: string): void => {
-    console.log(`[stellar-service] received ${signal}, stopping scheduler`);
-    scheduler.stop();
-    process.exit(0);
-  };
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-  process.on("SIGINT", () => shutdown("SIGINT"));
+const accountStatus = await getAccountStatus();
+if (!accountStatus.ok) {
+  const detail = `[stellar-service] anchor account does not match config:\n  ${accountStatus.mismatches.join("\n  ")}`;
+  if (process.env.NODE_ENV === "production") throw new Error(detail);
+  console.warn(detail);
+}
+
+const app = createInternalApp(
+  (txHash) => client.getManageDataValue(txHash, MERKLE_ROOT_DATA_NAME),
+  (payload) => signPayload(exportSigningKeypair, payload),
+  (entries) => anchoringService.anchorImmediate(entries),
+  () => scheduler.getHealth(),
+  signingKeyRegistry,
+  {
+    lookup: (txHash) => client.getAnchor(txHash, MERKLE_ROOT_DATA_NAME),
+    accounts: [anchorAccountPublicKey],
+  },
+);
+
+app.listen(serverConfig.stellarServicePort, () => {
+  logger.info("internal API listening", { port: serverConfig.stellarServicePort });
+});
+
+console.log(
+  `[anchoring] starting scheduler: interval=${serverConfig.anchorIntervalMs}ms, ` +
+    `staleThreshold=${serverConfig.anchorReconcileStaleThresholdMs}ms, network=${network.network}`,
+);
+// Drain anything left over from a previous run before looking for orphans.
+void anchoringService.flushPendingPersists().then(scanForOrphans, (error) => console.error("[anchoring] startup drain failed:", error));
+setInterval(() => void scanForOrphans(), 60 * 60_000).unref();
+scheduler.start();
+
+function shutdown(signal: string): void {
+  logger.info("stopping scheduler", { signal });
+  shuttingDown = true;
+  scheduler.stop();
+  process.exit(0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -63,14 +63,8 @@ previous one is still running") assert this directly: two overlapping
 second overlapping call re-fetches after the first has persisted, so it
 finds nothing left to re-anchor.
 
-## Wire contract changes
+## Probes
 
-- Health report gained optional `network` and `serviceVersion`.
-- `UnanchoredEntry` moved to `@lumen/types`.
-
-## Upgrading the Stellar SDK
-
-The version is pinned exactly because this library builds and signs the
-transactions. To upgrade: bump it, read the changelog for transaction, XDR and
-Horizon response changes, run the service tests, then anchor once on testnet
-and verify that transaction.
+`GET /livez` returns 200 while the process runs. `GET /readyz` returns 200 only
+when the scheduler is running and Horizon answered within the last 10 seconds,
+and 503 otherwise or during shutdown. Neither needs the service token.
