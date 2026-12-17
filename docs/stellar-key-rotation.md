@@ -79,3 +79,11 @@ including whoever's rotating, can do this alone).
 - An export signed before rotation still verifies as authorized after rotation, using the updated registry.
 - Anchor cosigner rotation is itself authorized by the current quorum, never by a single key.
 - Rollback keys/records are retained until validation completes.
+
+## Environment variable aliases
+
+| Variable | Deprecated alias (still read, logs a warning) |
+| --- | --- |
+| `STELLAR_INTERNAL_SERVICE_TOKEN` | `INTERNAL_SERVICE_TOKEN` |
+| `STELLAR_ANCHOR_INTERVAL_MS` | `ANCHOR_INTERVAL_MS` |
+| `STELLAR_ANCHOR_RECONCILE_STALE_THRESHOLD_MS` | `ANCHOR_RECONCILE_STALE_THRESHOLD_MS` |
