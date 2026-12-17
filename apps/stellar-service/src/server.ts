@@ -1,10 +1,15 @@
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { serverConfig } from "@lumen/config";
+import type { SigningKeyRecord } from "@lumen/types";
+import type { Keypair } from "@stellar/stellar-sdk";
 import {
   assertRequiredEnv,
   loadNetworkConfig,
   loadAnchorMultisigSetup,
   loadExportSigningKeypair,
   loadSigningKeyRegistry,
+  type AnchorMultisigSetup,
 } from "./config.js";
 import { StellarClient } from "./client.js";
 import { AnchoringService, MERKLE_ROOT_DATA_NAME } from "./anchoring.js";
@@ -18,21 +23,22 @@ import { signPayload } from "./signing.js";
 import { findAccountMismatches } from "./account-check.js";
 import { assertProductionToken } from "./service-token.js";
 
+export type ServerDeps = {
+  client: StellarClient;
+  multisig: AnchorMultisigSetup;
+  exportSigningKeypair: Keypair;
+  signingKeyRegistry: SigningKeyRecord[];
+  fetchUnanchored: FetchUnanchoredEntries;
+  persist: PersistAnchorResult;
+  intervalMs: number;
+  reconcileStaleThresholdMs: number;
+  serviceVersion: string;
+};
+
 /**
- * The persistent stellar-service process: serves the internal HTTP API
- * (merkle-root lookups, export-manifest signing, export verification,
- * immediate anchoring, and anchoring health) *and* runs the routine
- * anchoring scheduler, sharing one `AnchoringService` instance.
- *
- * These used to be split across separate concerns — a scheduler-only
- * entrypoint and an API-only one — but the health endpoint needs to read
- * the scheduler's live in-memory tick history, which only exists inside
- * whichever process runs it, and the immediate-anchor path needs to submit
- * against the same account as the routine batch job without racing it
- * (see docs/stellar-anchoring-concurrency.md — AnchoringService's
- * submission queue only serializes calls made on the *same* instance).
- * Running both in one process against one instance is what makes both of
- * those true.
+ * Wires the internal HTTP API and the anchoring scheduler around one shared
+ * `AnchoringService` (see docs/stellar-anchoring-concurrency.md for why it
+ * must be one instance). Nothing starts until the caller says so.
  */
 assertRequiredEnv();
 const network = loadNetworkConfig();
@@ -41,6 +47,11 @@ const { anchorAccountPublicKey, cosigners, requiredWeight } = loadAnchorMultisig
 // Deliberately not an anchor cosigner key — see loadExportSigningKeypair.
 const exportSigningKeypair = loadExportSigningKeypair();
 const signingKeyRegistry = loadSigningKeyRegistry();
+assertKeySeparation(
+  exportSigningKeypair.publicKey(),
+  cosigners.map((cosigner) => cosigner.publicKey),
+  signingKeyRegistry,
+);
 
 const anchoringService = new AnchoringService(
   client,
@@ -128,5 +139,6 @@ function shutdown(signal: string): void {
   process.exit(0);
 }
 
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT", () => shutdown("SIGINT"));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
