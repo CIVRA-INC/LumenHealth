@@ -63,14 +63,8 @@ previous one is still running") assert this directly: two overlapping
 second overlapping call re-fetches after the first has persisted, so it
 finds nothing left to re-anchor.
 
-## Internal API contract (v1)
+## Probes
 
-Routes live under `/internal/v1`. The unversioned `/internal` paths still answer,
-with a `Deprecation: true` header, and will be removed after one release. Every
-response carries `x-stellar-service-contract: 1`.
-
-Errors are `{ error, message, retryable, requestId, details? }`; the codes are
-the `ErrorCode` type in `@lumen/types`.
-
-`POST /internal/v1/anchor-immediate` accepts an `Idempotency-Key` header. The
-result is cached in memory for 10 minutes, so a restart forgets it.
+`GET /livez` returns 200 while the process runs. `GET /readyz` returns 200 only
+when the scheduler is running and Horizon answered within the last 10 seconds,
+and 503 otherwise or during shutdown. Neither needs the service token.

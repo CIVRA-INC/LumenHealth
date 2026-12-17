@@ -9,6 +9,11 @@ import { ThrottlerException } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { ERROR_CODES, type ApiErrorBody, type ErrorCode } from '@lumen/contracts';
 import { Prisma } from '../generated/prisma/client';
+import {
+  InvalidExportBundleError,
+  StellarServiceError,
+  StellarServiceUnavailableError,
+} from '../modules/audit/stellar-verifier.client';
 import { DomainError } from './errors';
 import type { AuthedRequest } from './request-context';
 
@@ -72,6 +77,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
         code: exception.code,
         message: exception.message,
         details: exception.details,
+      };
+    }
+    if (exception instanceof InvalidExportBundleError) {
+      return { status: 400, code: ERROR_CODES.validation, message: 'Malformed export bundle' };
+    }
+    if (
+      exception instanceof StellarServiceError ||
+      exception instanceof StellarServiceUnavailableError
+    ) {
+      const timedOut = exception instanceof StellarServiceUnavailableError && exception.timedOut;
+      return {
+        status: timedOut ? 504 : 502,
+        code: ERROR_CODES.internal,
+        message: 'The anchoring service is unavailable. Please try again.',
       };
     }
     if (exception instanceof ThrottlerException) {

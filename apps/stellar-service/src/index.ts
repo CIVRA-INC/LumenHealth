@@ -1,6 +1,8 @@
 import { loadNetworkConfig, loadAnchorMultisigSetup } from "./config.js";
 import { StellarClient } from "./client.js";
+import { logger } from "./logger.js";
 import { AnchoringService } from "./anchoring.js";
+import { FileOutbox } from "./outbox.js";
 import { fetchUnanchoredEntries, persistAnchorResult } from "./api-client.js";
 
 export {
@@ -42,15 +44,12 @@ async function runDiagnostics() {
   const network = loadNetworkConfig();
   const client = new StellarClient(network);
 
-  console.log("LumenHealth Stellar service starter");
-  console.log(`Network: ${network.network}`);
-  console.log(`Passphrase: ${network.networkPassphrase}`);
+  logger.info("diagnostics", { network: network.network, passphrase: network.networkPassphrase });
 
-  const healthy = await client.isHealthy();
-  if (healthy) {
-    console.log("Horizon diagnostics reachable");
+  if (await client.isHealthy()) {
+    logger.info("Horizon diagnostics reachable");
   } else {
-    console.error("Unable to reach Horizon diagnostics");
+    logger.error("Unable to reach Horizon diagnostics");
   }
 }
 
@@ -71,16 +70,20 @@ async function runAnchorBatch() {
     requiredWeight,
     fetchUnanchoredEntries,
     persistAnchorResult,
+    { outbox: new FileOutbox(process.env.STELLAR_OUTBOX_PATH?.trim() || ".stellar-outbox.json") },
   );
 
   const result = await service.runBatch();
   if (!result) {
-    console.log("No unanchored audit entries to batch.");
+    logger.info("no unanchored audit entries to batch");
     return;
   }
 
-  console.log(`Anchored ${result.entries.length} entries in tx ${result.stellarTxHash}`);
-  console.log(`Merkle root: ${result.merkleRoot}`);
+  logger.info("anchored batch", {
+    entryCount: result.entries.length,
+    txHash: result.stellarTxHash,
+    merkleRoot: result.merkleRoot,
+  });
 }
 
 async function main() {
