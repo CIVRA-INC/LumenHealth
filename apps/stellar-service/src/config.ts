@@ -117,7 +117,63 @@ export function loadAnchorMultisigSetup(): AnchorMultisigSetup {
 export function loadSigningKeyRegistry(): SigningKeyRecord[] {
   const raw = stellarServiceConfig.signingKeyRegistryJson;
   if (raw) {
-    return JSON.parse(raw) as SigningKeyRecord[];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        throw new Error(
+          `[stellar-service] STELLAR_SIGNING_KEY_REGISTRY_JSON must be a JSON array, got ${typeof parsed}`,
+        );
+      }
+      return parsed.map((record, index) => {
+        if (typeof record !== "object" || record === null) {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} must be an object`,
+          );
+        }
+        const { publicKey, role, validFrom, validTo } = record;
+        if (typeof publicKey !== "string") {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} must have a publicKey string`,
+          );
+        }
+        if (typeof role !== "string") {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} must have a role string`,
+          );
+        }
+        if (typeof validFrom !== "string") {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} must have a validFrom string`,
+          );
+        }
+        if (validTo !== undefined && typeof validTo !== "string") {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} must have a validTo string if provided`,
+          );
+        }
+        // Validate G-address format (starts with G)
+        if (!publicKey.startsWith("G")) {
+          throw new Error(
+            `[stellar-service] Signing key registry record at index ${index} has an invalid G-address publicKey: ${publicKey}`,
+          );
+        }
+        // Validate validTo is after validFrom if both are provided
+        if (validTo && validFrom) {
+          const fromDate = new Date(validFrom);
+          const toDate = new Date(validTo);
+          if (toDate <= fromDate) {
+            throw new Error(
+              `[stellar-service] Signing key registry record at index ${index} has validTo (${validTo}) that is not after validFrom (${validFrom})`,
+            );
+          }
+        }
+        return record as SigningKeyRecord;
+      });
+    } catch (error) {
+      throw new Error(
+        `[stellar-service] Failed to parse STELLAR_SIGNING_KEY_REGISTRY_JSON: ${(error as Error).message}`,
+      );
+    }
   }
 
   const exportKeypair = loadExportSigningKeypair();
