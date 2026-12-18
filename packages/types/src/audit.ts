@@ -39,6 +39,15 @@ export type MerkleProofStep = {
   position: "left" | "right";
 };
 
+/**
+ * Reason this entry was included in an anchor transaction.
+ * Used to track which key/role authorized this entry's anchoring.
+ */
+export type AnchorReason =
+  | "critical-action"
+  | "batch"
+  | "export";
+
 export type AuditEntry = {
   auditId: string;
   clinicId: string;
@@ -79,12 +88,18 @@ export type AuditEntry = {
   merkleProof?: MerkleProofStep[];
   /** How this entry was anchored — see `AnchorMode`. Absent until anchored. */
   anchorMode?: AnchorMode;
+  /**
+   * Cryptographic proof that this entry existed at the given point in the
+   * clinic's chain — e.g. a hash link to the previous entry's provenExistedBy
+   * field, forming an unbroken chain of provenance.
+   */
+  provenExistedBy?: string;
 };
 
 /** Fields hashed to derive `AuditEntry.sha256Hash`. */
 export type HashableAuditEntry = Omit<
   AuditEntry,
-  "sha256Hash" | "stellarTxHash" | "merkleRoot" | "anchoredAt" | "merkleProof" | "anchorMode"
+  "sha256Hash" | "stellarTxHash" | "merkleRoot" | "anchoredAt" | "merkleProof" | "anchorMode" | "provenExistedBy"
 >;
 
 export type AuditQuery = {
