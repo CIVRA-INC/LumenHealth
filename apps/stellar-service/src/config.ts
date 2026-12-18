@@ -35,12 +35,26 @@ export function loadAnchorAccountPublicKey(): string {
  * rest; this loader covers the common dev/hackathon case where every
  * cosigner key is available in-process.
  */
-export function loadAnchorCosignerKeypairs(): Keypair[] {
-  return stellarServiceConfig.anchorCosignerSecrets
+export function loadAnchorCosignerKeypairs(): { keypair: Keypair; weight: number }[] {
+  const secrets = stellarServiceConfig.anchorCosignerSecrets
     .split(",")
     .map((secret) => secret.trim())
-    .filter((secret) => secret.length > 0)
-    .map((secret) => Keypair.fromSecret(secret));
+    .filter((secret) => secret.length > 0);
+
+  // Parse optional weight:secret format (e.g., "S...A:2") or default to weight 1
+  const cosignersWithWeight = secrets.map((secret) => {
+    const parts = secret.split(":");
+    const weight = parts.length > 1 ? parseInt(parts[1], 10) : 1;
+    return {
+      keypair: Keypair.fromSecret(parts[0]),
+      weight,
+    };
+  });
+
+  return cosignersWithWeight.map(({ keypair, weight }) => ({
+    keypair,
+    weight,
+  }));
 }
 
 /**
@@ -96,7 +110,8 @@ export function assertRequiredEnv(env: NodeJS.ProcessEnv = process.env): void {
 /** Assembles everything `AnchoringService` needs to submit multisig anchor transactions, from env config. */
 export function loadAnchorMultisigSetup(): AnchorMultisigSetup {
   const anchorAccountPublicKey = loadAnchorAccountPublicKey();
-  const cosigners = loadAnchorCosignerKeypairs().map((keypair) => localCosigner(keypair, 1));
+  const cosignersWithWeight = loadAnchorCosignerKeypairs();
+  const cosigners = cosignersWithWeight.map(({ keypair, weight }) => localCosigner(keypair, weight));
   const requiredWeight = loadAnchorRequiredWeight(cosigners.length);
   return { anchorAccountPublicKey, cosigners, requiredWeight };
 }

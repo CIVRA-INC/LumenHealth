@@ -77,6 +77,54 @@ export function buildMultisigSetupOperations(
   cosigners: Pick<Cosigner, "publicKey" | "weight">[],
   requiredWeight: number,
 ): ReturnType<typeof Operation.setOptions>[] {
+  // Validate cosigners list is not empty
+  if (cosigners.length === 0) {
+    throw new Error(
+      "[stellar-service] buildMultisigSetupOperations called with empty cosigners list",
+    );
+  }
+
+  // Validate requiredWeight is a valid integer from 1 to 255
+  if (
+    !Number.isInteger(requiredWeight) ||
+    requiredWeight < 1 ||
+    requiredWeight > 255
+  ) {
+    throw new Error(
+      `[stellar-service] requiredWeight must be an integer from 1 to 255, got "${requiredWeight}"`,
+    );
+  }
+
+  // Validate each signer weight is a valid integer from 1 to 255
+  for (const cosigner of cosigners) {
+    if (
+      !Number.isInteger(cosigner.weight) ||
+      cosigner.weight < 1 ||
+      cosigner.weight > 255
+    ) {
+      throw new Error(
+        `[stellar-service] cosigner weight must be an integer from 1 to 255, got "${cosigner.weight}"`,
+      );
+    }
+  }
+
+  // Validate duplicate public keys are not allowed
+  const publicKeys = cosigners.map((c) => c.publicKey);
+  const uniqueKeys = new Set(publicKeys);
+  if (uniqueKeys.size !== publicKeys.length) {
+    throw new Error(
+      "[stellar-service] Duplicate public keys are not allowed in multisig setup",
+    );
+  }
+
+  // Validate requiredWeight does not exceed the sum of signer weights
+  const totalWeight = cosigners.reduce((sum, c) => sum + c.weight, 0);
+  if (requiredWeight > totalWeight) {
+    throw new Error(
+      `[stellar-service] requiredWeight ${requiredWeight} exceeds total signer weight ${totalWeight}`,
+    );
+  }
+
   const ops = cosigners.map((cosigner) =>
     Operation.setOptions({
       signer: { ed25519PublicKey: cosigner.publicKey, weight: cosigner.weight },
