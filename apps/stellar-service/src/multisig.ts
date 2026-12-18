@@ -50,6 +50,17 @@ export async function collectSignatures(
   cosigners: Cosigner[],
   requiredWeight: number,
 ): Promise<void> {
+  // Reject duplicate cosigners by public key
+  const seenKeys = new Set<string>();
+  for (const cosigner of cosigners) {
+    if (seenKeys.has(cosigner.publicKey)) {
+      throw new Error(
+        `[stellar-service] Duplicate cosigner public key detected: ${cosigner.publicKey}`,
+      );
+    }
+    seenKeys.add(cosigner.publicKey);
+  }
+
   let collectedWeight = 0;
   for (const cosigner of cosigners) {
     await cosigner.sign(transaction);
